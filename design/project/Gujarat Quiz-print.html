@@ -1,0 +1,131 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Gujarat Quiz — Print</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500;1,9..144,600&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; padding: 0; font-family: 'Inter', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  * { animation-delay: -99s !important; animation-duration: .001s !important; animation-iteration-count: 1 !important; animation-fill-mode: both !important; animation-play-state: running !important; transition-duration: 0s !important; }
+  ::-webkit-scrollbar { display: none; }
+  doc-page:not(:defined) { visibility: hidden; }
+
+  .page {
+    display: flex; align-items: center; justify-content: center;
+    position: relative;
+    background: radial-gradient(ellipse at top, #E7E2F3 0%, #EDE8DE 60%);
+  }
+  .label {
+    position: absolute; top: 24px; left: 32px;
+    font-family: 'JetBrains Mono', monospace; font-size: 11px;
+    letter-spacing: 2px; text-transform: uppercase; color: #6E6980;
+    font-weight: 700;
+  }
+</style>
+</head>
+<body>
+<doc-page id="root">
+</doc-page>
+<script src="doc-page.js"></script>
+
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+
+<script type="text/babel" src="components/ios-frame.jsx"></script>
+<script type="text/babel" src="components/coin.jsx"></script>
+<script type="text/babel" src="components/screens.jsx"></script>
+<script type="text/babel" src="components/features.jsx"></script>
+
+<script type="text/babel">
+const { useState } = React;
+
+function Page({ label, children }) {
+  return (
+    <section className="page">
+      <div className="label">{label}</div>
+      <IOSDevice>
+        <div style={{ position: 'relative', height: '100%' }}>{children}</div>
+      </IOSDevice>
+    </section>
+  );
+}
+
+function PrintApp() {
+  const t = TOKENS.indigo;
+  const noop = () => {};
+  const coins = 6300, streak = 20;
+
+  const sampleResultNormal = {
+    correct: 3, total: 5, score: 60, earned: 90, won: false,
+    category: { name: 'GPSC Class 1 & 2', short: 'GPSC' }, answers: [],
+  };
+  const sampleResultWin = {
+    correct: 5, total: 5, score: 100, earned: 5000, won: true,
+    category: { name: 'GPSC Class 1 & 2', short: 'GPSC' }, answers: [],
+  };
+
+  return (
+    <React.Fragment>
+      <Page label="01 — Onboarding">
+        <Onboarding t={t} onDone={noop}/>
+      </Page>
+      <Page label="02 — Home">
+        <Home t={t} coins={coins} streak={streak}
+              onCategory={noop} onNav={noop} onProfile={noop}
+              onLeaderboard={noop} onReferral={noop}/>
+      </Page>
+      <Page label="03 — Categories (25)">
+        <Browse t={t} coins={coins} streak={streak}
+                onCategory={noop} onNav={noop} onProfile={noop}/>
+      </Page>
+      <Page label="04 — Quiz play">
+        <Quiz t={t} categoryId="gpsc" coins={coins}
+              onFinish={noop} onBack={noop}/>
+      </Page>
+      <Page label="05 — Results · Regular">
+        <Results t={t} result={sampleResultNormal} onHome={noop} onRetry={noop}/>
+      </Page>
+      <Page label="06 — Results · 5,000-coin Win">
+        <Results t={t} result={sampleResultWin} onHome={noop} onRetry={noop}/>
+      </Page>
+      <Page label="07 — Leaderboard">
+        <Leaderboard t={t} coins={coins} streak={streak}
+                     onNav={noop} onProfile={noop}/>
+      </Page>
+      <Page label="08 — Profile & coin history">
+        <Profile t={t} coins={coins} streak={streak}
+                 onNav={noop} onProfile={noop} onReferral={noop}/>
+      </Page>
+      <Page label="09 — Referral sheet">
+        <Home t={t} coins={coins} streak={streak}
+              onCategory={noop} onNav={noop} onProfile={noop}
+              onLeaderboard={noop} onReferral={noop}/>
+        <ReferralSheet t={t} onClose={noop}/>
+      </Page>
+      <Page label="10 — Mock test">
+        <MockTest t={t} onBack={noop} onSubmit={noop}/>
+      </Page>
+      <Page label="11 — Coin shop">
+        <CoinShop t={t} coins={coins} streak={streak} onBack={noop} onNav={noop} onProfile={noop} onPurchase={noop}/>
+      </Page>
+      <Page label="12 — Streak calendar">
+        <StreakCalendar t={t} coins={coins} streak={streak} onBack={noop} onNav={noop} onProfile={noop}/>
+      </Page>
+      <Page label="13 — Study notes">
+        <StudyNotes t={t} coins={coins} streak={streak} onBack={noop} onNav={noop} onProfile={noop}/>
+      </Page>
+      <Page label="14 — 1v1 Duel">
+        <Challenge t={t} coins={coins} streak={streak} onBack={noop} onNav={noop} onProfile={noop}/>
+      </Page>
+    </React.Fragment>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<PrintApp/>);
+</script>
+</body>
+</html>
