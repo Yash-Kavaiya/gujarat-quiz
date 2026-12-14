@@ -102,7 +102,6 @@ CSV with a header row: `question, question_gu, option_a, option_b, option_c, opt
 ## Web app deployment
 
 `.github/workflows/flutter.yml` (at the repo root) runs analyze + tests on every push and PR. On `main` it also:
-- **deploys to GitHub Pages**: in the repo, set Settings → Pages → Source to *GitHub Actions*. The site will be at `https://<user>.github.io/<repo>/`.
 - **deploys to Firebase Hosting**, if the repo secrets `FIREBASE_SERVICE_ACCOUNT` (service-account JSON) and `FIREBASE_PROJECT_ID` are set. Create them with `firebase init hosting:github`. The site will be at `https://<project>.web.app`.
 
 ### First deploy to Firebase Hosting (from your computer)
