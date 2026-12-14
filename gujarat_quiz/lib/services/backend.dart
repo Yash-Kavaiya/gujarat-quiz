@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
@@ -18,6 +19,10 @@ import 'question_import.dart';
 ///   users/{uid}                        {state: (AppState JSON), name, updatedAt}
 ///   leaderboard/{weekId}/entries/{uid} {name, points, updatedAt}
 ///   admins/{uid}                       {email}   ← created by hand in the console
+///   config/app                         {serverEconomy: bool}
+///   wallets/{uid} (+ /txns, /sessions) server-owned balances (Cloud Functions only)
+///   exams/ capsules/ papers/ announcements/   admin-managed content
+///   duels/{CODE}                       live 1v1 rooms
 class Backend extends ChangeNotifier {
   Backend._();
   static final Backend I = Backend._();
@@ -25,6 +30,16 @@ class Backend extends ChangeNotifier {
   bool ready = false;
   String? initError;
   bool isAdmin = false;
+
+  /// When true (set by an admin in config/app after deploying Cloud Functions), every coin
+  /// movement goes through the server and the wallet below is the source of truth.
+  bool serverEconomy = false;
+
+  /// Latest server wallet + transactions (server-economy mode only).
+  Map<String, dynamic>? wallet;
+  List<Map<String, dynamic>> walletTxns = [];
+  StreamSubscription? _walletSub, _txnSub;
+  void Function()? onWallet;
 
   FirebaseAuth get _auth => FirebaseAuth.instance;
   FirebaseFirestore get _db => FirebaseFirestore.instance;
@@ -46,11 +61,198 @@ class Backend extends ChangeNotifier {
       debugPrint('Anonymous sign-in failed (enable it in Firebase Auth): $e');
     }
     await refreshAdmin();
+    await loadConfig();
     _auth.authStateChanges().listen((_) async {
       await refreshAdmin();
+      _listenWallet();
       notifyListeners();
     });
+    _listenWallet();
     notifyListeners();
+  }
+
+  Future<void> loadConfig() async {
+    try {
+      final c = await _db.collection('config').doc('app').get();
+      serverEconomy = c.data()?['serverEconomy'] == true;
+    } catch (e) {
+      debugPrint('config load failed: $e');
+    }
+  }
+
+  // ─── Cloud Functions ─────────────────────────────────────────
+  FirebaseFunctions get _fns => FirebaseFunctions.instanceFor(region: 'asia-south1');
+
+  /// Calls a callable function. Throws [ServerError] with a user-readable message.
+  Future<Map<String, dynamic>> call(String name, [Map<String, dynamic>? data]) async {
+    if (!ready) throw const ServerError('Not connected to the server.');
+    try {
+      final r = await _fns.httpsCallable(name).call<dynamic>(data ?? const {});
+      final m = r.data is Map ? Map<String, dynamic>.from(r.data as Map) : <String, dynamic>{};
+      final w = m['wallet'];
+      if (w is Map) _applyWallet(Map<String, dynamic>.from(w));
+      return m;
+    } on FirebaseFunctionsException catch (e) {
+      throw ServerError(e.message ?? e.code);
+    } catch (e) {
+      throw ServerError('Network error — check your connection. ($e)');
+    }
+  }
+
+  void _applyWallet(Map<String, dynamic> w) {
+    wallet = w;
+    onWallet?.call();
+    notifyListeners();
+  }
+
+  void _listenWallet() {
+    _walletSub?.cancel();
+    _txnSub?.cancel();
+    final uid = user?.uid;
+    if (!ready || !serverEconomy || uid == null) return;
+    final ref = _db.collection('wallets').doc(uid);
+    _walletSub = ref.snapshots().listen((d) {
+      final data = d.data();
+      if (data == null) return;
+      final pu = data['proUntil'];
+      _applyWallet({
+        ...data,
+        'pro': data['proLifetime'] == true || (pu is num && pu > DateTime.now().millisecondsSinceEpoch),
+      });
+    }, onError: (e) => debugPrint('wallet listen: $e'));
+    _txnSub = ref.collection('txns').orderBy('at', descending: true).limit(30).snapshots().listen((s) {
+      walletTxns = s.docs.map((d) {
+        final m = d.data();
+        final at = m['at'];
+        return {...m, 'at': at is Timestamp ? at.toDate() : DateTime.now()};
+      }).toList();
+      onWallet?.call();
+      notifyListeners();
+    }, onError: (e) => debugPrint('txns listen: $e'));
+  }
+
+  Future<bool> walletExists() async {
+    final uid = user?.uid;
+    if (uid == null) return false;
+    try {
+      return (await _db.collection('wallets').doc(uid).get()).exists;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // ─── Admin-managed content ───────────────────────────────────
+  Future<List<(String, Map<String, dynamic>)>> listDocs(String collection, {String? orderBy}) async {
+    if (!ready) return [];
+    Query<Map<String, dynamic>> q = _db.collection(collection);
+    if (orderBy != null) q = q.orderBy(orderBy);
+    final s = await q.limit(500).get();
+    return s.docs.map((d) => (d.id, d.data())).toList();
+  }
+
+  Future<String> saveDoc(String collection, String? id, Map<String, dynamic> data) async {
+    _requireAdmin();
+    final ref = id == null ? _db.collection(collection).doc() : _db.collection(collection).doc(id);
+    await ref.set({...data, 'updatedAt': FieldValue.serverTimestamp()}, SetOptions(merge: false));
+    return ref.id;
+  }
+
+  Future<void> deleteDoc(String collection, String id) async {
+    _requireAdmin();
+    await _db.collection(collection).doc(id).delete();
+  }
+
+  Future<void> setServerEconomy(bool on) async {
+    _requireAdmin();
+    await _db.collection('config').doc('app').set({'serverEconomy': on}, SetOptions(merge: true));
+    serverEconomy = on;
+    _listenWallet();
+    notifyListeners();
+  }
+
+  /// Copies the built-in question bank into Firestore with the same ids (needed for
+  /// server-side grading) and returns how many were written.
+  Future<int> seedBuiltInQuestions() async {
+    _requireAdmin();
+    var n = 0;
+    for (var i = 0; i < questionBank.length; i += 400) {
+      final b = _db.batch();
+      for (final q in questionBank.skip(i).take(400)) {
+        b.set(_db.collection('questions').doc(q.id), {
+          'q': q.q, if (q.gu != null) 'gu': q.gu, 'opts': q.opts, 'answer': q.answer,
+          'topic': q.topic, 'why': q.why, 'active': true, 'builtIn': true,
+          'createdAt': FieldValue.serverTimestamp(), 'createdBy': user!.uid,
+        });
+        n++;
+      }
+      await b.commit();
+    }
+    return n;
+  }
+
+  /// Loads admin-managed exams, capsules and papers (falls back to built-in content).
+  Future<void> loadContent() async {
+    if (!ready) return;
+    try {
+      final ex = await _db.collection('exams').get();
+      final caps = await _db.collection('capsules').orderBy('order').get();
+      final pp = await _db.collection('papers').get();
+      applyRemoteContent(
+        ex: ex.docs.map((d) => Exam.fromMap(d.id, d.data())).toList(),
+        caps: caps.docs.map((d) => Capsule.fromMap(d.id, d.data())).toList(),
+        pp: pp.docs.map((d) => Paper.fromMap(d.data())).toList(),
+      );
+      notifyListeners();
+    } catch (e) {
+      debugPrint('loadContent: $e');
+    }
+  }
+
+  /// Writes the built-in exams, capsules and papers to Firestore so admins can edit them.
+  Future<void> seedBuiltInContent() async {
+    _requireAdmin();
+    final b = _db.batch();
+    for (final e in exams) {
+      b.set(_db.collection('exams').doc(e.id), e.toMap());
+    }
+    for (final (i, c) in capsules.indexed) {
+      b.set(_db.collection('capsules').doc(c.id), c.toMap(i));
+    }
+    for (final p in papers) {
+      b.set(_db.collection('papers').doc(p.key.replaceAll(RegExp(r'[^A-Za-z0-9]+'), '-')), p.toMap());
+    }
+    await b.commit();
+  }
+
+  /// Latest admin announcements for the Inbox.
+  Future<List<(String, Map<String, dynamic>)>> announcements() async {
+    if (!ready || user == null) return [];
+    try {
+      final s = await _db.collection('announcements').orderBy('at', descending: true).limit(20).get();
+      return s.docs.map((d) => (d.id, d.data())).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  // ─── Live duels ──────────────────────────────────────────────
+  Stream<Map<String, dynamic>?> duelStream(String code) =>
+      _db.collection('duels').doc(code).snapshots().map((d) => d.data());
+
+  Future<void> submitDuelAnswer(String code, int index, int choice) async {
+    final uid = user!.uid;
+    await _db.collection('duels').doc(code).update({'answers.$uid.$index': choice});
+  }
+
+  // ─── Push tokens ─────────────────────────────────────────────
+  Future<void> saveFcmToken(String token) async {
+    final uid = user?.uid;
+    if (!ready || uid == null) return;
+    try {
+      await _db.collection('users').doc(uid).set({'fcmTokens': FieldValue.arrayUnion([token])}, SetOptions(merge: true));
+    } catch (e) {
+      debugPrint('saveFcmToken: $e');
+    }
   }
 
   // ─── Accounts ───────────────────────────────────────────────
@@ -184,8 +386,8 @@ class Backend extends ChangeNotifier {
           'state': state,
           'name': name,
           'updatedAt': FieldValue.serverTimestamp(),
-        });
-        if (weeklyPoints > 0) {
+        }, SetOptions(merge: true)); // keep fcmTokens
+        if (weeklyPoints > 0 && !serverEconomy) {
           await _db.collection('leaderboard').doc(weekId).collection('entries').doc(uid).set({
             'name': name,
             'points': weeklyPoints,
@@ -234,4 +436,11 @@ class Backend extends ChangeNotifier {
 String weekId(DateTime now) {
   final monday = DateTime(now.year, now.month, now.day).subtract(Duration(days: now.weekday - 1));
   return '${monday.year}-${monday.month.toString().padLeft(2, '0')}-${monday.day.toString().padLeft(2, '0')}';
+}
+
+class ServerError implements Exception {
+  final String message;
+  const ServerError(this.message);
+  @override
+  String toString() => message;
 }

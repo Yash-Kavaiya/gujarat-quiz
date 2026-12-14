@@ -5,6 +5,11 @@ service cloud.firestore {
     function isAdmin() {
       return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
+    // When true, coins / points are only written by Cloud Functions.
+    function serverEconomy() {
+      return exists(/databases/$(database)/documents/config/app)
+        && get(/databases/$(database)/documents/config/app).data.get('serverEconomy', false) == true;
+    }
     function validQuestion(d) {
       return d.q is string && d.q.size() > 0 && d.q.size() < 2000
         && d.opts is list && d.opts.size() >= 2 && d.opts.size() <= 6
@@ -12,27 +17,62 @@ service cloud.firestore {
         && d.topic is string && d.active is bool;
     }
 
-    // Question bank: any app user can read; only admins write.
+    // App configuration (feature switches). Everyone reads; admins write.
+    match /config/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Question bank and admin-managed content.
     match /questions/{id} {
       allow read: if signedIn();
       allow create, update: if isAdmin() && validQuestion(request.resource.data);
       allow delete: if isAdmin();
     }
+    match /exams/{id} { allow read: if true; allow write: if isAdmin(); }
+    match /capsules/{id} { allow read: if true; allow write: if isAdmin(); }
+    match /papers/{id} { allow read: if true; allow write: if isAdmin(); }
+    match /announcements/{id} { allow read: if signedIn(); allow write: if isAdmin(); }
 
-    // Each user's synced progress.
+    // Each user's synced progress + push tokens.
     match /users/{uid} {
       allow read, write: if signedIn() && request.auth.uid == uid;
     }
 
-    // Weekly leaderboard: read by all users, each writes only their own entry.
+    // Server-owned wallet (balances, streak, referrals). Read-only for the owner.
+    match /wallets/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+      match /{sub=**} {
+        allow read: if signedIn() && request.auth.uid == uid;
+        allow write: if false;
+      }
+    }
+    match /referralCodes/{code} { allow read, write: if false; }
+    match /purchases/{id} { allow read, write: if false; }
+
+    // Weekly leaderboard. In server-economy mode only Cloud Functions write it.
     match /leaderboard/{week}/entries/{uid} {
       allow read: if signedIn();
-      allow write: if signedIn() && request.auth.uid == uid
+      allow write: if signedIn() && request.auth.uid == uid && !serverEconomy()
         && request.resource.data.points is int
         && request.resource.data.points >= 0
         && request.resource.data.points <= 100000
         && request.resource.data.name is string
         && request.resource.data.name.size() <= 40;
+    }
+
+    // Live duels. Created/joined/settled by Cloud Functions; each player may only add
+    // their own answers while the match is active.
+    match /duels/{code} {
+      allow read: if signedIn();
+      allow update: if signedIn()
+        && resource.data.status == 'active'
+        && request.auth.uid in resource.data.players
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answers'])
+        && request.resource.data.answers.diff(resource.data.answers).affectedKeys().hasOnly([request.auth.uid])
+        && request.resource.data.answers[request.auth.uid].size() <= resource.data.questionIds.size();
+      allow create, delete: if false;
     }
 
     // Admin allowlist — create these docs by hand in the Firebase console.

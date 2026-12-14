@@ -1,0 +1,11 @@
+{
+  "name": "gujarat-quiz-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Emulator end-to-end tests for Cloud Functions + Firestore rules",
+  "dependencies": {
+    "firebase": "^12.19.0",
+    "firebase-admin": "^14.6.0",
+    "firebase-tools": "^14.27.0"
+  }
+}

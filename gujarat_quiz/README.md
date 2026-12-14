@@ -31,15 +31,15 @@ Every screen from the design, built in Flutter and wired to real app state. That
 | **Quiz** | 10 Qs × 30s timer ring, English + Gujarati prompt, answer reveal with explanation, **50/50 hint** (uses an owned hint, or 50 coins), skip, coin-pop animation, quit confirmation |
 | **Results** | Regular results (score ring, avg time, earned coins, breakdown by topic) or the **Big Win** screen (coin burst, +5,000); full answer review sheet |
 | **Mock Test** | Entry gate (100 coins, free with Pro) → full paper by section, HH:MM:SS countdown (auto-submits at zero), mark for review, 8-column question palette, submit dialog with stats, +2 / −0.66 marking |
-| **Coin Shop** | 5 coin packs, Pro monthly / lifetime, hint and freeze bundles |
+| **Coin Shop** | 5 coin packs, Pro monthly / lifetime, hint and freeze bundles. Paid through **Google Play / App Store** with server-side receipt checks; restore purchases |
 | **Streak** | Real calendar (browse past months), quizzed / frozen / missed days, monthly rate, **Streak Freeze** (200 coins, max 2/week, used automatically on a missed day), milestone rewards at 7 / 14 / 30 / 100 days |
 | **Capsules** | 6 study capsules with TL;DR and key points, bookmark, share, "Quiz me" |
-| **1v1 Duel** | Friend list, match settings, room code, matchmaking → live 10-question match against a simulated opponent (accuracy scales with ELO), 100-coin stakes, winner takes 200, draw refunds, ELO and win/loss record |
+| **1v1 Duel** | **Live duels against real friends**: create a room, share the code, they join; answers sync live through Firestore and the server pays the winner. Also free practice matches against a computer opponent whose accuracy scales with ELO |
 | **Analytics** | Predicted score out of 200 vs cutoff, accuracy trend chart (7d / 30d / All), topic mastery grid, "Focus next" (tap to practise) |
 | **Mistakes** | Spaced-repetition flashcards built from every wrong answer (Again 1 min / Good 3 days / Easy 9 days), bookmarked capsules |
-| **Exam Hub** | Live day countdowns, track / untrack exams, previous-year papers (first free, others unlock for 80 coins) |
-| **Inbox** | Notifications created by app events (wins, milestones, freezes used), mark read / mark all, tap to open |
-| **Leaderboard** | Podium plus table; your weekly points and estimated rank update as you play |
+| **Exam Hub** | Live day countdowns, track / untrack exams, previous-year papers (free or 80 coins to unlock). Exams and papers can be edited in the admin panel |
+| **Inbox** | App events (wins, milestones, freezes used) plus admin announcements and push notifications; mark read / mark all, tap to open |
+| **Leaderboard** | Podium plus table; live weekly ranking from Firestore (points written by the server in server-economy mode) |
 | **Profile** | Coin vault, inventory (hints / freezes / duel record / plan), menu, full transaction history |
 | **Settings** | Saffron / Indigo / Midnight (dark) themes, rename, **account & cloud sync** (email sign-up/sign-in), admin panel link, reset progress |
 | **Admin panel** | Admin sign-in · **bulk upload** from CSV / JSON (file picker or paste) with per-row validation, duplicate detection, error/valid/duplicate filters and a batched upload with a progress bar · question bank browser (search, topic filter, show/hide, multi-delete) · single-question form · copyable CSV template |
@@ -53,6 +53,10 @@ lib/
   state/app_state.dart    ChangeNotifier: economy, streaks, history, SR deck, notifications, persistence
   services/backend.dart   Firebase: auth, cloud sync, leaderboard, question load/upload (no-op when not configured)
   services/question_import.dart  CSV/JSON parser + validator for bulk upload
+  services/purchases.dart        Play / App Store billing
+  services/notifications.dart    FCM push + announcements
+  screens/live_duel.dart         live 1v1 via Firestore
+  screens/admin/content_editors.dart  exams / capsules / papers / server tab
   screens/admin/admin.dart       admin panel
   firebase_options.dart   placeholder → replaced by `flutterfire configure`
   data/                   categories, question bank, capsules / exams / shop / leaderboard content
@@ -60,6 +64,7 @@ lib/
   screens/                one file per screen
 test/                    app_state_test.dart, question_import_test.dart
 firebase.json · firestore.rules · firestore.indexes.json
+functions/                Cloud Functions (TypeScript) + unit and emulator e2e tests
 ```
 
 ## Firebase setup (≈10 minutes)
@@ -118,16 +123,74 @@ Live at `https://<project-id>.web.app`, with the admin panel at `https://<projec
 ### Auto-deploy on every push to `main`
 Run `firebase init hosting:github` once and choose this repo. It creates the `FIREBASE_SERVICE_ACCOUNT` secret. Then add the repo secret `FIREBASE_PROJECT_ID`.
 
-## Going to production — what still needs a backend
+## Server economy — Cloud Functions (Blaze plan)
 
-This build works fully offline. A few parts are local stand-ins:
+`functions/` (TypeScript, region `asia-south1`) makes the server the source of truth. It covers coins, quiz rewards, streak milestones, leaderboard points, referrals, live-duel stakes and store purchases, so none of these can be faked from a phone.
 
-1. **Question bank**: 55 built-in starter questions, plus everything uploaded through the admin panel (loaded from Firestore at launch). Full previous-year papers still need their own upload.
-2. **Payments**: shop purchases go through a confirmation dialog and are credited straight away (demo). Connect `in_app_purchase` (Play Billing / StoreKit) and verify receipts on the server.
-3. **Accounts and sync**: done with Firebase (anonymous → email). Phone OTP login would suit this audience better; it needs the Blaze plan for SMS.
-4. **Anti-cheat**: coins and leaderboard points are computed on the device. Rules cap them, but a determined user could still fake them. Move scoring into Cloud Functions before offering real prizes.
-5. **Duels and referrals**: duels use a simulated opponent, and referral codes are generated but not redeemed. Both need Cloud Functions or a realtime backend.
-6. **Exam dates**: `lib/data/content.dart` has sample dates. Feed them from official notifications.
-7. **Fonts**: loaded at runtime by `google_fonts`. To work fully offline, bundle the TTFs in `assets/` and turn off runtime fetching.
+| Function | What it does |
+|---|---|
+| `claimSignupBonus` | creates `wallets/{uid}` with 500 coins and a unique referral code |
+| `spend` | charges coins from a server price table. For quizzes it also **picks the questions** and opens a one-time session |
+| `submitQuiz` | grades the session's answers against Firestore, pays rewards, updates streak / milestones / leaderboard, and pays referrals on the referred player's first quiz |
+| `redeemReferral` | links a friend's code (first 7 days; max 10 paid referrals per month) |
+| `createDuel` / `joinDuel` / `settleDuel` / `cancelDuel` | live 1v1 rooms with 100-coin stakes; the winner gets 200, a draw refunds |
+| `verifyPurchase` | verifies Google Play / App Store purchases, credits each one once, and handles Pro renewals |
+| `broadcast` | admin announcement → every Inbox + push to the `all` topic |
+| `streakReminder` | 19:30 IST daily push to players whose streak breaks at midnight |
 
-Coin values are in `Econ` in `lib/state/app_state.dart`.
+**Turn it on**
+1. Upgrade the Firebase project to **Blaze** (pay as you go; small apps stay within the free tier).
+2. Deploy: `cd functions && npm ci && curl -sSfL -o certs/AppleRootCA-G3.cer https://www.apple.com/certificateauthority/AppleRootCA-G3.cer && cd .. && firebase deploy --only functions,firestore`
+   (or set the repo variable `DEPLOY_FUNCTIONS=true` and CI deploys it on every push to `main`).
+3. In the admin panel → **Server**: click **Copy built-in questions** (server grading needs every question in Firestore), then turn on **Server economy**.
+
+Each player's device switches over on its next launch and gets a fresh server wallet with the 500-coin bonus. Coins earned offline before the switch don't carry over.
+
+**Tests**
+- `cd functions && npm test`: unit tests for prices, grading, IST days and streak rules.
+- `npx --prefix functions/e2e firebase emulators:exec --project demo-gq --only auth,firestore,functions "node functions/e2e/e2e.mjs"`: 18 end-to-end checks against the local emulators covering wallet, spending, grading, replay protection, leaderboard, daily / mock, freezes, referrals, live duels and admin rules.
+
+CI runs both on every PR.
+
+## Payments (Google Play / App Store)
+
+`lib/services/purchases.dart` uses `in_app_purchase`. Create these products with **exactly these ids**:
+
+| Id | Type | Grants |
+|---|---|---|
+| `coins_500`, `coins_1200`, `coins_3000`, `coins_8000`, `coins_20000` | consumable | coins |
+| `hints_5`, `hints_15` | consumable | hints |
+| `streak_freeze` | consumable | 1 streak freeze |
+| `pro_monthly` | auto-renewing subscription | Pro until expiry |
+| `pro_lifetime` | non-consumable | Pro forever |
+
+- **Google Play:** in Play Console → *Users and permissions*, invite the Cloud Functions service account (`<project-id>@appspot.gserviceaccount.com`) with *View financial data* and *Manage orders and subscriptions*.
+- **App Store:** set `APPLE_APP_ID` (and `APPLE_ENV=Sandbox` while testing) in `functions/.env`.
+
+Prices shown in the shop come from the store. Until a product exists in the store, the app falls back to a clearly-labelled **demo purchase**, which only works with the server economy off. With it on, the server never credits an unverified purchase. The web app has no store billing.
+
+## Push notifications
+
+- **Android:** works once `flutterfire configure` has added `google-services.json`.
+- **iOS:** upload an APNs key in Firebase → Project settings → Cloud Messaging, and enable *Push Notifications* + *Background Modes → Remote notifications* in Xcode.
+- The app saves the device token to `users/{uid}.fcmTokens` and subscribes to the `all` topic.
+- Announcements also appear in the Inbox on every platform, including the web.
+
+## Admin panel tabs
+
+| Tab | What it does |
+|---|---|
+| **Bulk upload / Question bank / Add one** | Questions. The CSV now has an optional `paper` column to fill previous-year papers |
+| **Exams** | Exam calendar shown in the Exam hub |
+| **Capsules** | Study notes |
+| **Papers** | Previous-year papers (year, title, free / paid) |
+| **Server** | Copy built-in data to Firestore, server-economy switch, send announcement |
+
+Until a collection has documents, the app shows its built-in content.
+
+## Still to do before launch
+1. **Content:** load the full question bank and fill the previous-year papers (bulk upload with the `paper` column). The built-in exam dates are samples, so replace them in **Exams**.
+2. **Store listings:** create the products above, and set up privacy policy / Data safety forms.
+3. **Phone OTP login** would suit this audience better than email; it needs the Blaze plan for SMS.
+4. **Fonts:** loaded at runtime by `google_fonts`. To work fully offline, bundle the TTFs in `assets/`.
+5. **Web push:** needs a VAPID key and a messaging service worker. Web users get announcements in the Inbox only.

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../data/content.dart';
+import '../services/purchases.dart';
 import '../state/app_state.dart';
 import '../theme/tokens.dart';
 import '../widgets/coin.dart';
@@ -12,10 +13,26 @@ import 'shell.dart';
 class CoinShopScreen extends StatelessWidget {
   const CoinShopScreen({super.key});
 
-  Future<bool> _pay(BuildContext context, String what, String price) => confirmDialog(context,
-      title: 'Buy $what?',
-      body: '$price will be charged via Google Play / App Store.\n\n(Demo build: no real payment is taken.)',
-      ok: 'Pay $price');
+  /// Real store purchase when the product is set up in Play / App Store; otherwise a demo
+  /// purchase (offline mode only — the server never credits unverified purchases).
+  Future<void> _buy(BuildContext context, String productId, String what, String price) async {
+    final store = PurchaseService.I;
+    if (store.canBuy(productId)) {
+      if (!await store.buy(productId) && context.mounted) context.toast('Couldn\'t start the purchase');
+      return;
+    }
+    final app = context.read<AppState>();
+    if (app.server) {
+      context.toast('Purchases are available in the Android / iOS app.');
+      return;
+    }
+    final ok = await confirmDialog(context,
+        title: 'Buy $what?', body: '$price · Demo purchase: store billing isn\'t set up in this build, so no money is charged.', ok: 'Get it');
+    if (ok && context.mounted) {
+      app.grantProduct(productId);
+      context.toast('$what added');
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -57,12 +74,7 @@ class CoinShopScreen extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: Tap(
-                onTap: () async {
-                  if (await _pay(context, '${inr(p.coins)} coins', '₹${p.inr}') && context.mounted) {
-                    app.purchaseCoins(p.coins, p.inr);
-                    context.toast('+${inr(p.coins)} coins added');
-                  }
-                },
+                onTap: () => _buy(context, Products.coins[p.coins]!, '${inr(p.coins)} coins', PurchaseService.I.priceOf(Products.coins[p.coins]!) ?? '₹${p.inr}'),
                 child: Stack(clipBehavior: Clip.none, children: [
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
@@ -115,17 +127,13 @@ class CoinShopScreen extends StatelessWidget {
           _Pass(
             title: 'Aspirant Pro', sub: 'Ad-free · unlimited mocks · all 25 categories', price: '₹199 / mo', tag: 'Try free for 7d',
             dark: false, active: app.pro,
-            onTap: () async {
-              if (await _pay(context, 'Aspirant Pro', '₹199 / mo') && context.mounted) app.activatePro('Aspirant Pro');
-            },
+            onTap: () => _buy(context, Products.proMonthly, 'Aspirant Pro', PurchaseService.I.priceOf(Products.proMonthly) ?? '₹199 / mo'),
           ),
           const SizedBox(height: 8),
           _Pass(
             title: 'Pro Lifetime', sub: 'One payment. Forever access.', price: '₹2,499', tag: '−40% launch offer',
             dark: true, active: app.pro,
-            onTap: () async {
-              if (await _pay(context, 'Pro Lifetime', '₹2,499') && context.mounted) app.activatePro('Pro Lifetime');
-            },
+            onTap: () => _buy(context, Products.proLifetime, 'Pro Lifetime', PurchaseService.I.priceOf(Products.proLifetime) ?? '₹2,499'),
           ),
         ]),
       ),
@@ -136,11 +144,9 @@ class CoinShopScreen extends StatelessWidget {
           for (final (i, b) in const [('💡', '5 Hints', '50/50 eliminate', 49, 5), ('💡', '15 Hints', 'Save ₹26', 119, 15), ('❄', 'Streak Freeze', 'Protect 1 day of streak', 79, 0)].indexed) ...[
             Expanded(
               child: Tap(
-                onTap: () async {
-                  if (await _pay(context, b.$2, '₹${b.$4}') && context.mounted) {
-                    b.$5 > 0 ? app.purchaseHints(b.$5, b.$4) : app.purchaseFreezePack();
-                    context.toast('${b.$2} added');
-                  }
+                onTap: () {
+                  final id = b.$5 == 5 ? Products.hints5 : b.$5 == 15 ? Products.hints15 : Products.freeze;
+                  _buy(context, id, b.$2, PurchaseService.I.priceOf(id) ?? '₹${b.$4}');
                 },
                 child: Container(
                   padding: const EdgeInsets.all(12),
@@ -168,7 +174,13 @@ class CoinShopScreen extends StatelessWidget {
       ),
       Padding(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-        child: Center(child: Tap(onTap: () => goTab(context, 3), child: Text('You own ${app.hints} hints · ${app.freezes} freezes', style: F.sans(12, c: t.muted)))),
+        child: Column(children: [
+          Center(child: Tap(onTap: () => goTab(context, 3), child: Text('You own ${app.hints} hints · ${app.freezes} freezes', style: F.sans(12, c: t.muted)))),
+          if (PurchaseService.I.available) ...[
+            const SizedBox(height: 10),
+            Center(child: Tap(onTap: PurchaseService.I.restore, child: Text('Restore purchases', style: F.sans(13, w: FontWeight.w600, c: t.primary)))),
+          ],
+        ]),
       ),
     ]);
   }

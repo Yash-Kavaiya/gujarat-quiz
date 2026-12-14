@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../data/categories.dart';
 import '../data/questions.dart';
+import '../services/backend.dart';
 import '../state/app_state.dart';
 import '../theme/tokens.dart';
 import '../widgets/coin.dart';
@@ -30,10 +31,29 @@ Future<void> startPractice(BuildContext context, String catId) async {
           '+${Econ.perfectBonus} bonus for scoring ${Econ.winThreshold}%+.',
       ok: 'Start · ${cat.cost} coins');
   if (!ok || !context.mounted) return;
-  if (!app.spend(cat.cost, 'Practice · ${cat.short}')) return;
+  final r = await app.spendItem('practice:${cat.id}', cost: cat.cost, label: 'Practice · ${cat.short}');
+  if (!context.mounted) return;
+  if (!r.ok) {
+    context.toast(r.error!);
+    return;
+  }
+  final qs = await resolveQuestions(r.questionIds) ?? pickQuestions(cat, 10);
+  if (!context.mounted) return;
   Navigator.of(context).push(MaterialPageRoute(
-    builder: (_) => QuizScreen(catId: cat.id, kind: 'practice', questions: pickQuestions(cat, 10), label: cat.name),
+    builder: (_) => QuizScreen(catId: cat.id, kind: 'practice', questions: qs, label: cat.name, sessionId: r.sessionId),
   ));
+}
+
+/// Maps server-chosen question ids to questions, reloading the bank once if some are missing.
+Future<List<Question>?> resolveQuestions(List<String>? ids) async {
+  if (ids == null) return null;
+  List<Question> map() => ids.map(qByIdOrNull).whereType<Question>().toList();
+  var qs = map();
+  if (qs.length < ids.length) {
+    await Backend.I.loadQuestions();
+    qs = map();
+  }
+  return qs;
 }
 
 Future<void> startDaily(BuildContext context) async {
@@ -51,14 +71,17 @@ Future<void> startDaily(BuildContext context) async {
       body: 'Constitution & Polity · 15 questions · 40 seconds each.\nScore ${Econ.winThreshold}%+ to win ${inr(Econ.bigWin)} coins. One attempt per day.',
       ok: 'Enter · ${Econ.dailyEntry} coins');
   if (!ok || !context.mounted) return;
-  if (!app.spend(Econ.dailyEntry, 'Daily Challenge entry')) return;
+  final r = await app.spendItem('daily', cost: Econ.dailyEntry, label: 'Daily Challenge entry');
+  if (!context.mounted) return;
+  if (!r.ok) {
+    context.toast(r.error!);
+    return;
+  }
   final cat = catById('pol');
+  final qs = await resolveQuestions(r.questionIds) ?? pickQuestions(cat, 15, topics: const ['polity', 'history', 'gk']);
+  if (!context.mounted) return;
   Navigator.of(context).push(MaterialPageRoute(
-    builder: (_) => QuizScreen(
-      catId: 'pol', kind: 'daily', label: 'Daily Challenge',
-      questions: pickQuestions(cat, 15, topics: const ['polity', 'history', 'gk']),
-      secsPerQ: 40,
-    ),
+    builder: (_) => QuizScreen(catId: 'pol', kind: 'daily', label: 'Daily Challenge', questions: qs, secsPerQ: 40, sessionId: r.sessionId),
   ));
 }
 
@@ -71,7 +94,8 @@ class QuizScreen extends StatefulWidget {
   final String catId, kind, label;
   final List<Question> questions;
   final int secsPerQ;
-  const QuizScreen({super.key, required this.catId, required this.kind, required this.questions, required this.label, this.secsPerQ = 30});
+  final String? sessionId; // server-economy quiz session
+  const QuizScreen({super.key, required this.catId, required this.kind, required this.questions, required this.label, this.secsPerQ = 30, this.sessionId});
   @override
   State<QuizScreen> createState() => _QuizScreenState();
 }
@@ -86,6 +110,7 @@ class _QuizScreenState extends State<QuizScreen> {
   bool coinPop = false;
   Set<int> eliminated = {};
   Timer? _timer;
+  bool submitting = false;
 
   Question get q => widget.questions[idx];
   int get total => widget.questions.length;
@@ -127,12 +152,24 @@ class _QuizScreenState extends State<QuizScreen> {
     }
   }
 
-  void next() {
+  Future<void> next() async {
     if (idx + 1 >= total) {
-      final outcome = context.read<AppState>().finishQuiz(
-            catId: widget.catId, kind: widget.kind, questions: widget.questions,
-            choices: choices, totalSecs: totalSecs, label: widget.label,
-          );
+      if (submitting) return;
+      setState(() => submitting = true);
+      final QuizOutcome outcome;
+      try {
+        outcome = await context.read<AppState>().finishQuiz(
+              catId: widget.catId, kind: widget.kind, questions: widget.questions,
+              choices: choices, totalSecs: totalSecs, label: widget.label, sessionId: widget.sessionId,
+            );
+      } on ServerError catch (e) {
+        if (mounted) {
+          setState(() => submitting = false);
+          context.toast('Couldn\'t submit: ${e.message}. Tap again to retry.');
+        }
+        return;
+      }
+      if (!mounted) return;
       Navigator.of(context).pushReplacement(MaterialPageRoute(
         builder: (_) => ResultsScreen(outcome: outcome, label: widget.label, questions: widget.questions, choices: List.of(choices)),
       ));
@@ -147,14 +184,18 @@ class _QuizScreenState extends State<QuizScreen> {
     }
   }
 
-  void hint() {
+  Future<void> hint() async {
     final app = context.read<AppState>();
     if (eliminated.isNotEmpty || revealed) return;
     if (!app.canUseHint()) {
       context.toast('Not enough coins for a hint');
       return;
     }
-    app.useHint();
+    if (!await app.useHint()) {
+      if (mounted) context.toast('Hint unavailable right now');
+      return;
+    }
+    if (!mounted || revealed) return;
     final wrong = List.generate(q.opts.length, (i) => i).where((i) => i != q.answer).toList()..shuffle(Random());
     setState(() => eliminated = wrong.take(2).toSet());
   }
@@ -293,7 +334,7 @@ class _QuizScreenState extends State<QuizScreen> {
                         const SizedBox(width: 10),
                         Expanded(child: SecondaryBtn('Skip', onTap: () => reveal(null))),
                       ])
-                    : PrimaryBtn(idx + 1 >= total ? 'See results →' : 'Next question →', onTap: next),
+                    : PrimaryBtn(submitting ? 'Submitting…' : idx + 1 >= total ? 'See results →' : 'Next question →', onTap: submitting ? null : next),
               ),
             ]),
             if (coinPop)
