@@ -18,17 +18,30 @@ import 'screens/shell.dart';
 import 'screens/shop.dart';
 import 'screens/streak.dart';
 import 'services/backend.dart';
+import 'services/notifications.dart';
+import 'services/purchases.dart';
 import 'state/app_state.dart';
+import 'widgets/common.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final app = AppState();
   await app.load();
+  Backend.I.onWallet = app.applyServerWallet;
   await Backend.I.init();
   if (Backend.I.ready) {
     if (!app.onboarded) await app.restoreFromCloud();
     unawaited(Backend.I.loadQuestions());
+    unawaited(Backend.I.loadContent());
+    unawaited(app.ensureServerWallet());
+    unawaited(Notifications.init(app));
   }
+  PurchaseService.I.onLocalGrant = app.grantProduct;
+  PurchaseService.I.message.addListener(() {
+    final msg = PurchaseService.I.message.value, ctx = navKey.currentContext;
+    if (msg != null && ctx != null) ctx.toast(msg);
+  });
+  unawaited(PurchaseService.I.init());
   runApp(MultiProvider(providers: [
     ChangeNotifierProvider.value(value: app),
     ChangeNotifierProvider.value(value: Backend.I),

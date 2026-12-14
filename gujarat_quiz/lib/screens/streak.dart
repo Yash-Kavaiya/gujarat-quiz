@@ -136,9 +136,9 @@ class _StreakScreenState extends State<StreakScreen> {
               const SizedBox(height: 14),
               Row(children: [
                 Tap(
-                  onTap: () {
-                    final err = app.buyFreeze();
-                    context.toast(err ?? 'Streak Freeze added ❄');
+                  onTap: () async {
+                    final err = await app.buyFreeze();
+                    if (context.mounted) context.toast(err ?? 'Streak Freeze added ❄');
                   },
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),

@@ -9,9 +9,20 @@ class Capsule {
   final int mins, qs;
   final Color color;
   const Capsule(this.id, this.topic, this.title, this.gu, this.tldr, this.points, this.mins, this.qs, this.color, this.catId);
+
+  Map<String, dynamic> toMap(int order) => {
+        'topic': topic, 'title': title, 'gu': gu, 'tldr': tldr, 'points': points, 'mins': mins, 'qs': qs,
+        'color': color.toARGB32(), 'catId': catId, 'order': order,
+      };
+  static Capsule fromMap(String id, Map<String, dynamic> m) => Capsule(
+        id, '${m['topic'] ?? ''}', '${m['title'] ?? ''}', '${m['gu'] ?? ''}', '${m['tldr'] ?? ''}',
+        List<String>.from(m['points'] ?? const []), (m['mins'] as num?)?.toInt() ?? 3, (m['qs'] as num?)?.toInt() ?? 10,
+        Color((m['color'] as num?)?.toInt() ?? 0xFFD97A1C), '${m['catId'] ?? 'gpsc'}',
+      );
 }
 
-const capsules = <Capsule>[
+/// Built-in capsules; replaced by the admin-managed `capsules` collection when it has any docs.
+final capsules = <Capsule>[
   Capsule('rte', 'Polity', 'Article 21A — Right to Education', 'શિક્ષણનો અધિકાર',
       'Free & compulsory education for kids aged 6–14.', [
     'Inserted by the 86th Constitutional Amendment, 2002.',
@@ -61,8 +72,24 @@ class Exam {
   final DateTime? date;
   final int posts;
   const Exam(this.id, this.name, this.date, this.posts, this.status);
+
+  Map<String, dynamic> toMap() => {
+        'name': name, 'date': date == null ? null : '${date!.year.toString().padLeft(4, '0')}-${date!.month.toString().padLeft(2, '0')}-${date!.day.toString().padLeft(2, '0')}',
+        'posts': posts, 'status': status,
+      };
+  static Exam fromMap(String id, Map<String, dynamic> m) =>
+      Exam(id, '${m['name'] ?? ''}', m['date'] is String && (m['date'] as String).isNotEmpty ? DateTime.tryParse(m['date']) : null,
+          (m['posts'] as num?)?.toInt() ?? 0, '${m['status'] ?? ''}');
 }
 
+/// Replaces built-in content with admin-managed content (only for collections that have docs).
+void applyRemoteContent({List<Capsule>? caps, List<Exam>? ex, List<Paper>? pp}) {
+  if (caps != null && caps.isNotEmpty) capsules..clear()..addAll(caps);
+  if (ex != null && ex.isNotEmpty) exams..clear()..addAll(ex);
+  if (pp != null && pp.isNotEmpty) papers..clear()..addAll(pp);
+}
+
+/// Built-in exam calendar; replaced by the admin-managed `exams` collection when it has any docs.
 final exams = <Exam>[
   Exam('gpsc', 'GPSC Class 1 & 2 Prelims', DateTime(2027, 2, 8), 412, 'Admit card soon'),
   Exam('gsssb', 'GSSSB CCE Group A', DateTime(2027, 3, 14), 4300, 'Applications open'),
@@ -70,11 +97,33 @@ final exams = <Exam>[
   const Exam('talati', 'Talati cum Mantri', null, 3014, 'Expected'),
 ];
 
-const pyqs = {
-  '2025': ['GPSC Prelims GS-1', 'GPSC Prelims GS-2', 'GSSSB CCE Prelims'],
-  '2024': ['GPSC Prelims GS-1', 'Talati Mantri', 'PSI Prelims'],
-  '2023': ['Bin Sachivalay Clerk', 'GPSC Mains GS-3', 'LRD Constable'],
-};
+class Paper {
+  final String year, title;
+  final int qs;
+  final bool free;
+  const Paper(this.year, this.title, this.qs, {this.free = false});
+  /// Key used to tag questions (`paper` field) and to unlock: "2025 · GPSC Prelims GS-1".
+  String get key => '$year · $title';
+
+  Map<String, dynamic> toMap() => {'key': key, 'year': year, 'title': title, 'qs': qs, 'free': free};
+  static Paper fromMap(Map<String, dynamic> m) =>
+      Paper('${m['year']}', '${m['title']}', (m['qs'] as num?)?.toInt() ?? 100, free: m['free'] == true);
+}
+
+/// Built-in previous-year papers; replaced by the admin-managed `papers` collection when it has any docs.
+final papers = <Paper>[
+  const Paper('2025', 'GPSC Prelims GS-1', 100, free: true),
+  const Paper('2025', 'GPSC Prelims GS-2', 150),
+  const Paper('2025', 'GSSSB CCE Prelims', 200),
+  const Paper('2024', 'GPSC Prelims GS-1', 100, free: true),
+  const Paper('2024', 'Talati Mantri', 150),
+  const Paper('2024', 'PSI Prelims', 200),
+  const Paper('2023', 'Bin Sachivalay Clerk', 100, free: true),
+  const Paper('2023', 'GPSC Mains GS-3', 150),
+  const Paper('2023', 'LRD Constable', 200),
+];
+
+List<String> get paperYears => (papers.map((p) => p.year).toSet().toList()..sort()).reversed.toList();
 
 class CoinPack {
   final String id;

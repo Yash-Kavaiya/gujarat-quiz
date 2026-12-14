@@ -8,6 +8,7 @@ import '../../services/backend.dart';
 import '../../services/question_import.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/common.dart';
+import 'content_editors.dart';
 
 /// Admin panel: sign in, bulk-upload questions (CSV / JSON), manage the question bank.
 /// Open on the web app at  /#/admin
@@ -50,14 +51,15 @@ class _AdminScreenState extends State<AdminScreen> {
                   copy: be.user!.uid,
                 ),
               const SizedBox(height: 16),
-              Row(children: [
-                for (final (i, l) in const ['Bulk upload', 'Question bank', 'Add one'].indexed)
+              Wrap(runSpacing: 8, children: [
+                for (final (i, l) in const ['Bulk upload', 'Question bank', 'Add one', 'Exams', 'Capsules', 'Papers', 'Server'].indexed)
                   Padding(padding: const EdgeInsets.only(right: 8), child: ChoicePill(l, tab == i, () => setState(() => tab = i))),
               ]),
               const SizedBox(height: 16),
               if (tab == 0) _BulkUpload(canWrite: canWrite),
               if (tab == 1) (canWrite ? const _QuestionBank() : _needAdmin(t)),
               if (tab == 2) _AddOne(canWrite: canWrite),
+              if (tab >= 3) (canWrite ? const [ExamsEditor(), CapsulesEditor(), PapersEditor(), ServerPanel()][tab - 3] : _needAdmin(t)),
             ]),
           ),
         ),

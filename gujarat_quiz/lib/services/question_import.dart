@@ -13,7 +13,7 @@ class ImportRow {
 }
 
 /// CSV columns (header row required, order doesn't matter, case-insensitive):
-const csvColumns = ['question', 'question_gu', 'option_a', 'option_b', 'option_c', 'option_d', 'answer', 'topic', 'explanation'];
+const csvColumns = ['question', 'question_gu', 'option_a', 'option_b', 'option_c', 'option_d', 'answer', 'topic', 'explanation', 'paper'];
 
 const csvTemplate = 'question,question_gu,option_a,option_b,option_c,option_d,answer,topic,explanation\n'
     '"Who was the first Chief Minister of Gujarat?","ગુજરાતના પ્રથમ મુખ્યમંત્રી કોણ હતા?",Morarji Desai,Jivraj Narayan Mehta,Balwantrai Mehta,Hitendra Desai,B,history,"Dr. Jivraj Mehta served as CM from 1 May 1960 to 1963."\n'
@@ -111,6 +111,7 @@ List<ImportRow> parseQuestions(String text, {String? fileName, Iterable<String> 
     final opts = ((m['options'] ?? m['opts']) as List? ?? const []).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
     final topic = (m['topic'] ?? '').toString().trim().toLowerCase();
     final why = (m['explanation'] ?? m['why'] ?? '').toString().trim();
+    final paper = (m['paper'] ?? '').toString().trim();
     final ansRaw = (m['answer'] ?? '').toString().trim();
 
     if (q.isEmpty) errors.add('Question text is empty');
@@ -140,6 +141,7 @@ List<ImportRow> parseQuestions(String text, {String? fileName, Iterable<String> 
       'answer': answer ?? 0,
       'topic': topic,
       'why': why,
+      if (paper.isNotEmpty) 'paper': paper,
       'active': true,
     };
     final key = _norm(q);
@@ -157,7 +159,8 @@ Question? questionFromMap(String id, Map<String, dynamic> m) {
     final opts = List<String>.from(m['opts'] as List);
     final a = m['answer'] as int;
     if (opts.length < 2 || a < 0 || a >= opts.length) return null;
-    return Question(id, m['topic'] as String, m['q'] as String, opts, a, (m['why'] ?? '') as String, gu: m['gu'] as String?);
+    return Question(id, m['topic'] as String, m['q'] as String, opts, a, (m['why'] ?? '') as String,
+        gu: m['gu'] as String?, paper: m['paper'] as String?);
   } catch (_) {
     return null;
   }

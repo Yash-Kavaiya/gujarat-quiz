@@ -84,6 +84,15 @@ class QuizOutcome {
   });
 }
 
+/// Result of paying for something. For quizzes in server mode the server also picks the questions.
+class SpendResult {
+  final String? error;
+  final String? sessionId;
+  final List<String>? questionIds;
+  const SpendResult({this.error, this.sessionId, this.questionIds});
+  bool get ok => error == null;
+}
+
 String dayKey(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 
@@ -126,6 +135,51 @@ class AppState extends ChangeNotifier {
   int elo = 1420;
 
   List<Notif> notifs = [];
+  Set<String> seenNotices = {};
+
+  /// Server-authoritative economy (Cloud Functions). Offline/local logic is used otherwise.
+  bool get server => Backend.I.ready && Backend.I.serverEconomy;
+  String? serverReferralCode;
+  int? serverFreezesThisWeek;
+
+  /// Mirrors the server wallet into local state (called whenever it changes).
+  void applyServerWallet() {
+    final w = Backend.I.wallet;
+    if (w == null || !server) return;
+    int i(Object? v, int d) => v is num ? v.toInt() : d;
+    coins = i(w['coins'], coins);
+    hints = i(w['hints'], hints);
+    freezes = i(w['freezes'], freezes);
+    pro = w['pro'] == true;
+    streak = i(w['streak'], streak);
+    longestStreak = i(w['longest'], longestStreak);
+    if (w['frozenDays'] is List) frozenDays = {...frozenDays, ...List<String>.from(w['frozenDays'])};
+    if (w['milestones'] is List) claimedMilestones = Set<int>.from((w['milestones'] as List).map((e) => (e as num).toInt()));
+    if (w['papers'] is List) unlockedPapers = Set<String>.from(w['papers']);
+    if (w['dailyDay'] is String) lastDailyDay = w['dailyDay'];
+    elo = i(w['elo'], elo);
+    duelWins = i(w['duelW'], duelWins);
+    duelLosses = i(w['duelL'], duelLosses);
+    serverReferralCode = w['referralCode'] as String?;
+    serverFreezesThisWeek = w['freezesThisWeek'] is num ? (w['freezesThisWeek'] as num).toInt() : null;
+    if (Backend.I.walletTxns.isNotEmpty) {
+      txns = Backend.I.walletTxns
+          .map((m) => Txn('${m['label']}', (m['delta'] as num?)?.toInt() ?? 0, m['at'] as DateTime, big: m['big'] == true))
+          .toList();
+    }
+    _commit();
+  }
+
+  /// In server mode, makes sure this user has a server wallet (creates it with the signup bonus).
+  Future<void> ensureServerWallet() async {
+    if (!server || !onboarded) return;
+    if (await Backend.I.walletExists()) return;
+    try {
+      await Backend.I.call('claimSignupBonus', {'name': name});
+    } catch (e) {
+      debugPrint('claimSignupBonus: $e');
+    }
+  }
 
   Tk get t => Tk.byName(themeName);
   String get initials {
@@ -135,7 +189,7 @@ class AppState extends ChangeNotifier {
   }
 
   String get referralCode =>
-      '${name.split(' ').first.toUpperCase().replaceAll(RegExp(r'[^A-Z]'), '')}${Econ.referralBonus}';
+      serverReferralCode ?? '${name.split(' ').first.toUpperCase().replaceAll(RegExp(r'[^A-Z]'), '')}${Econ.referralBonus}';
 
   // ─── Persistence ─────────────────────────────────────────────
   Future<void> load() async {
@@ -194,6 +248,7 @@ class AppState extends ChangeNotifier {
         'lastDaily': lastDailyDay,
         'duelW': duelWins, 'duelL': duelLosses, 'elo': elo,
         'notifs': notifs.map((x) => x.toJson()).toList(),
+        'seenNotices': seenNotices.toList(),
       };
 
   void _fromJson(Map<String, dynamic> j) {
@@ -223,6 +278,7 @@ class AppState extends ChangeNotifier {
     duelLosses = j['duelL'] ?? 0;
     elo = j['elo'] ?? elo;
     notifs = ((j['notifs'] ?? []) as List).map((x) => Notif.fromJson(x)).toList();
+    seenNotices = Set<String>.from(j['seenNotices'] ?? []);
   }
 
   Future<void> resetAll() async {
@@ -243,6 +299,24 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
+  /// Pays for an item. `item` uses the server price-table names:
+  /// `practice:CAT` · `daily` · `mock` · `pyq:KEY` · `hint` · `freeze`.
+  Future<SpendResult> spendItem(String item, {required int cost, required String label}) async {
+    if (server) {
+      try {
+        final r = await Backend.I.call('spend', {'item': item});
+        return SpendResult(
+          sessionId: r['sessionId'] as String?,
+          questionIds: r['questionIds'] is List ? List<String>.from(r['questionIds']) : null,
+        );
+      } on ServerError catch (e) {
+        return SpendResult(error: e.message);
+      }
+    }
+    if (!spend(cost, label)) return SpendResult(error: 'You need $cost coins.');
+    return const SpendResult();
+  }
+
   void earn(int n, String label, {bool big = false}) {
     if (n <= 0) return;
     coins += n;
@@ -255,14 +329,52 @@ class AppState extends ChangeNotifier {
     if (notifs.length > 50) notifs.removeLast();
   }
 
+  /// Adds a pushed / announced notice to the Inbox once (deduped by [id]).
+  void pushNotice(String kind, String title, String sub, {String? id}) {
+    if (title.isEmpty) return;
+    if (id != null) {
+      if (seenNotices.contains(id)) return;
+      seenNotices.add(id);
+    }
+    _notify(kind, title, sub);
+    _commit();
+  }
+
+  /// Credits a store purchase on this device (used only when the server economy is off).
+  void grantProduct(String productId) {
+    const coinPacks = {'coins_500': 500, 'coins_1200': 1200, 'coins_3000': 3000, 'coins_8000': 8000, 'coins_20000': 20000};
+    if (coinPacks.containsKey(productId)) {
+      earn(coinPacks[productId]!, 'Coin pack · ${inr(coinPacks[productId]!)}');
+    } else if (productId == 'hints_5' || productId == 'hints_15') {
+      hints += productId == 'hints_5' ? 5 : 15;
+      txns.insert(0, Txn(productId == 'hints_5' ? '5 Hints' : '15 Hints', 0, clock()));
+      _commit();
+    } else if (productId == 'streak_freeze') {
+      freezes++;
+      txns.insert(0, Txn('Streak Freeze', 0, clock()));
+      _commit();
+    } else if (productId == 'pro_monthly' || productId == 'pro_lifetime') {
+      activatePro(productId == 'pro_monthly' ? 'Aspirant Pro' : 'Pro Lifetime');
+    }
+  }
+
   // ─── Onboarding ──────────────────────────────────────────────
-  void completeOnboarding({required String goalId, String? displayName}) {
+  Future<void> completeOnboarding({required String goalId, String? displayName, String? referral}) async {
     onboarded = true;
     goal = goalId;
     if (displayName != null && displayName.trim().isNotEmpty) name = displayName.trim();
     coins = 0;
     txns = [];
-    earn(Econ.signupBonus, 'Signup bonus');
+    if (server) {
+      try {
+        await Backend.I.call('claimSignupBonus', {'name': name});
+        if (referral != null && referral.trim().isNotEmpty) await Backend.I.call('redeemReferral', {'code': referral.trim()});
+      } on ServerError catch (e) {
+        debugPrint('onboarding server: $e');
+      }
+    } else {
+      earn(Econ.signupBonus, 'Signup bonus');
+    }
     _notify('coin', 'Welcome! +${Econ.signupBonus} coins', 'Enough for 5 practice quizzes or 1 full mock');
     _notify('streak', 'Start your streak today', 'Play 1 quiz before midnight');
     _commit();
@@ -276,7 +388,21 @@ class AppState extends ChangeNotifier {
   void setName(String n) {
     if (n.trim().isEmpty) return;
     name = n.trim();
+    if (server) Backend.I.call('updateProfile', {'name': name}).catchError((_) => <String, dynamic>{});
     _commit();
+  }
+
+  /// Redeems a friend's referral code (server mode). Returns null on success, or an error.
+  Future<String?> redeemReferral(String code) async {
+    if (!server) return 'Referral codes need an internet connection and server mode.';
+    try {
+      await Backend.I.call('redeemReferral', {'code': code});
+      _notify('coin', 'Referral code applied', 'You both get +${Econ.referralBonus} after your first quiz');
+      _commit();
+      return null;
+    } on ServerError catch (e) {
+      return e.message;
+    }
   }
 
   // ─── Streak ──────────────────────────────────────────────────
@@ -326,13 +452,15 @@ class AppState extends ChangeNotifier {
   }
 
   int get freezesBoughtThisWeek {
+    if (server && serverFreezesThisWeek != null) return serverFreezesThisWeek!;
     final now = clock();
     final weekStart = _dateOnly(now).subtract(Duration(days: now.weekday - 1));
     return freezePurchases.where((d) => !d.isBefore(weekStart)).length;
   }
 
   /// Returns null on success, or an error message.
-  String? buyFreeze() {
+  Future<String?> buyFreeze() async {
+    if (server) return (await spendItem('freeze', cost: Econ.freezeCost, label: 'Streak Freeze')).error;
     if (freezesBoughtThisWeek >= Econ.freezeWeeklyLimit) return 'Limit of ${Econ.freezeWeeklyLimit} freezes per week reached';
     if (!spend(Econ.freezeCost, 'Streak Freeze')) return 'Not enough coins';
     freezes++;
@@ -344,13 +472,14 @@ class AppState extends ChangeNotifier {
   // ─── Quiz lifecycle ──────────────────────────────────────────
   bool get dailyDoneToday => lastDailyDay == dayKey(clock());
 
-  void useHint() {
+  Future<bool> useHint() async {
+    if (server) return (await spendItem('hint', cost: Econ.hintCost, label: 'Hint · 50/50')).ok;
     if (hints > 0) {
       hints--;
       _commit();
-    } else {
-      spend(Econ.hintCost, 'Hint · 50/50');
+      return true;
     }
+    return spend(Econ.hintCost, 'Hint · 50/50');
   }
 
   bool canUseHint() => hints > 0 || coins >= Econ.hintCost;
@@ -366,14 +495,38 @@ class AppState extends ChangeNotifier {
   }
 
   /// Applies rewards, history, streak and notifications. Returns the final outcome.
-  QuizOutcome finishQuiz({
+  /// In server mode (with a [sessionId]) the server grades the answers and pays the reward.
+  Future<QuizOutcome> finishQuiz({
     required String catId,
     required String kind,
     required List<Question> questions,
     required List<int?> choices,
     required int totalSecs,
     String label = '',
-  }) {
+    String? sessionId,
+  }) async {
+    if (server && sessionId != null) {
+      final r = await Backend.I.call('submitQuiz', {'sessionId': sessionId, 'choices': choices, 'secs': totalSecs});
+      for (final id in List<String>.from(r['wrongIds'] ?? const [])) {
+        recordWrong(id);
+      }
+      final topics = (r['topics'] as Map? ?? {}).map((k, v) => MapEntry('$k', List<int>.from((v as List).map((e) => (e as num).toInt()))));
+      final correct = (r['correct'] as num).toInt(), total = (r['total'] as num).toInt(), score = (r['score'] as num).toInt();
+      final earned = (r['earned'] as num).toInt();
+      final won = r['won'] == true;
+      final avg = total == 0 ? 0 : (totalSecs / total).round();
+      history.add(QuizRecord(catId, kind, correct, total, score, earned, avg, clock(), topics));
+      playedDays.add(dayKey(clock()));
+      if (kind == 'daily') lastDailyDay = dayKey(clock());
+      for (final m in List<num>.from(r['newMilestones'] ?? const [])) {
+        _notify('streak', '${m.toInt()}-day streak! +${inr(Econ.milestones[m.toInt()] ?? 0)} coins', 'Milestone reward claimed');
+      }
+      if (won) _notify('coin', 'You won ${inr(Econ.bigWin)} coins', '$label · $score% score');
+      if (r['referralPaid'] == true) _notify('coin', 'Referral bonus +${Econ.referralBonus}', 'Thanks for joining with a friend\'s code');
+      applyServerWallet();
+      _commit();
+      return QuizOutcome(catId: catId, kind: kind, correct: correct, total: total, score: score, earned: earned, won: won, topics: topics, avgSecs: avg);
+    }
     var correct = 0;
     final topics = <String, List<int>>{};
     for (var i = 0; i < questions.length; i++) {
@@ -412,6 +565,13 @@ class AppState extends ChangeNotifier {
   }
 
   void settleDuel({required bool won, required bool draw, required String opponent}) {
+    if (server) {
+      // Practice duels against the computer are free in server mode; only record the result.
+      if (won) duelWins++;
+      if (!won && !draw) duelLosses++;
+      _commit();
+      return;
+    }
     if (draw) {
       earn(Econ.duelStake, 'Duel draw · refund');
     } else if (won) {
@@ -449,12 +609,14 @@ class AppState extends ChangeNotifier {
     _commit();
   }
 
-  bool unlockPaper(String key) {
-    if (unlockedPapers.contains(key)) return true;
-    if (!spend(Econ.pyqCost, 'PYQ · $key')) return false;
+  /// Unlocks (if needed) and opens a previous-year paper.
+  Future<SpendResult> openPaper(String key, {required bool free}) async {
+    if (server) return spendItem('pyq:$key', cost: Econ.pyqCost, label: 'PYQ · $key');
+    if (free || unlockedPapers.contains(key)) return const SpendResult();
+    if (!spend(Econ.pyqCost, 'PYQ · $key')) return const SpendResult(error: 'Not enough coins');
     unlockedPapers.add(key);
     _commit();
-    return true;
+    return const SpendResult();
   }
 
   void markRead(int i) {

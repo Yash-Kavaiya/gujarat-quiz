@@ -2,12 +2,15 @@ import 'dart:math';
 
 import 'categories.dart';
 
+final categoriesById = {for (final c in categories) c.id: c};
+
 class Question {
   final String id, q, topic, why;
   final String? gu;
   final List<String> opts;
   final int answer;
-  const Question(this.id, this.topic, this.q, this.opts, this.answer, this.why, {this.gu});
+  final String? paper; // previous-year paper key, e.g. "2025 · GPSC Prelims GS-1"
+  const Question(this.id, this.topic, this.q, this.opts, this.answer, this.why, {this.gu, this.paper});
 
   String get topicLabel => topicLabels[topic] ?? topic;
 }
@@ -255,4 +258,10 @@ const sectionCap = 34;
     out.addAll(sec.take(sectionCap));
   });
   return (out, starts);
+}
+
+/// Questions tagged with a previous-year paper key (uploaded by admins), or a mixed set.
+List<Question> paperQuestions(String key) {
+  final tagged = allQuestions.where((q) => q.paper == key).toList();
+  return tagged.isNotEmpty ? tagged : pickQuestions(categoriesById['gpsc']!, 10);
 }

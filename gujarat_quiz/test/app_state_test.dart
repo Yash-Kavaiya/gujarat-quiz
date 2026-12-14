@@ -34,7 +34,7 @@ void main() {
   test('practice quiz pays 30 per correct + 200 bonus at 80%', () async {
     final s = await fresh(day1);
     final qs = questionBank.take(10).toList();
-    final o = s.finishQuiz(catId: 'hist', kind: 'practice', questions: qs, choices: answersFor(qs, 8), totalSecs: 100);
+    final o = await s.finishQuiz(catId: 'hist', kind: 'practice', questions: qs, choices: answersFor(qs, 8), totalSecs: 100);
     expect(o.score, 80);
     expect(o.earned, 8 * 30 + 200);
     expect(o.won, isFalse);
@@ -46,7 +46,7 @@ void main() {
   test('daily challenge at 80%+ wins 5,000 and is once per day', () async {
     final s = await fresh(day1);
     final qs = questionBank.take(15).toList();
-    final o = s.finishQuiz(catId: 'pol', kind: 'daily', questions: qs, choices: answersFor(qs, 13), totalSecs: 100);
+    final o = await s.finishQuiz(catId: 'pol', kind: 'daily', questions: qs, choices: answersFor(qs, 13), totalSecs: 100);
     expect(o.won, isTrue);
     expect(o.earned, Econ.bigWin);
     expect(s.dailyDoneToday, isTrue);
@@ -58,15 +58,15 @@ void main() {
     final s = await fresh(day1);
     s.clock = () => now;
     final qs = questionBank.take(5).toList();
-    void play() => s.finishQuiz(catId: 'hist', kind: 'practice', questions: qs, choices: answersFor(qs, 3), totalSecs: 10);
-    play();
+    Future<void> play() => s.finishQuiz(catId: 'hist', kind: 'practice', questions: qs, choices: answersFor(qs, 3), totalSecs: 10);
+    await play();
     now = day1.add(const Duration(days: 1));
-    play();
+    await play();
     expect(s.streak, 2);
-    play(); // same day — no double count
+    await play(); // same day — no double count
     expect(s.streak, 2);
     now = day1.add(const Duration(days: 4));
-    play();
+    await play();
     expect(s.streak, 1);
     expect(s.longestStreak, 2);
   });
@@ -78,8 +78,8 @@ void main() {
     await s.load();
     s.completeOnboarding(goalId: 'gpsc');
     final qs = questionBank.take(5).toList();
-    s.finishQuiz(catId: 'hist', kind: 'practice', questions: qs, choices: answersFor(qs, 5), totalSecs: 10);
-    expect(s.buyFreeze(), isNull);
+    await s.finishQuiz(catId: 'hist', kind: 'practice', questions: qs, choices: answersFor(qs, 5), totalSecs: 10);
+    expect(await s.buyFreeze(), isNull);
     expect(s.freezes, 1);
 
     // Skip day 2, relaunch on day 3.
@@ -88,16 +88,16 @@ void main() {
     await s2.load();
     expect(s2.freezes, 0);
     expect(s2.frozenDays, contains('2026-12-08'));
-    s2.finishQuiz(catId: 'hist', kind: 'practice', questions: qs, choices: answersFor(qs, 5), totalSecs: 10);
+    await s2.finishQuiz(catId: 'hist', kind: 'practice', questions: qs, choices: answersFor(qs, 5), totalSecs: 10);
     expect(s2.streak, 2);
   });
 
   test('freeze purchases are limited to 2 per week', () async {
     final s = await fresh(day1);
     s.earn(1000, 'test');
-    expect(s.buyFreeze(), isNull);
-    expect(s.buyFreeze(), isNull);
-    expect(s.buyFreeze(), isNotNull);
+    expect(await s.buyFreeze(), isNull);
+    expect(await s.buyFreeze(), isNull);
+    expect(await s.buyFreeze(), isNotNull);
     expect(s.freezes, 2);
   });
 
@@ -106,7 +106,7 @@ void main() {
     final s = await fresh(day1);
     s.clock = () => now;
     final qs = questionBank.take(3).toList();
-    s.finishQuiz(catId: 'hist', kind: 'practice', questions: qs, choices: [null, null, qs[2].answer], totalSecs: 10);
+    await s.finishQuiz(catId: 'hist', kind: 'practice', questions: qs, choices: [null, null, qs[2].answer], totalSecs: 10);
     expect(s.dueMistakes.length, 2);
     s.rateMistake(qs[0].id, const Duration(days: 3));
     expect(s.dueMistakes.length, 1);
