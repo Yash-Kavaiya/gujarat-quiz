@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
-import '../data/categories.dart';
 import '../data/content.dart';
 import '../data/questions.dart';
 import '../state/app_state.dart';
@@ -25,7 +24,7 @@ class ExamHubScreen extends StatefulWidget {
 }
 
 class _ExamHubScreenState extends State<ExamHubScreen> {
-  String year = pyqs.keys.first;
+  String year = paperYears.first;
 
   @override
   Widget build(BuildContext context) {
@@ -129,21 +128,21 @@ class _ExamHubScreenState extends State<ExamHubScreen> {
       Padding(
         padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
         child: Row(children: [
-          for (final y in pyqs.keys) Padding(padding: const EdgeInsets.only(right: 6), child: ChoicePill(y, y == year, () => setState(() => year = y), fs: 12)),
+          for (final y in paperYears) Padding(padding: const EdgeInsets.only(right: 6), child: ChoicePill(y, y == year, () => setState(() => year = y), fs: 12)),
         ]),
       ),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
         child: Column(children: [
-          for (final (k, p) in pyqs[year]!.indexed)
+          for (final paper in papers.where((x) => x.year == year))
             Builder(builder: (_) {
-              final key = '$year · $p';
-              final free = k == 0;
+              final key = paper.key;
+              final free = paper.free;
               final owned = free || app.unlockedPapers.contains(key);
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Tap(
-                  onTap: () => _openPaper(context, app, key, owned),
+                  onTap: () => _openPaper(context, app, key, owned, free),
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                     decoration: cardDeco(t, r: 14),
@@ -152,14 +151,14 @@ class _ExamHubScreenState extends State<ExamHubScreen> {
                         width: 36, height: 44,
                         decoration: BoxDecoration(color: t.soft, borderRadius: BorderRadius.circular(6)),
                         alignment: Alignment.center,
-                        child: Text(year.substring(2), style: F.mono(10, c: t.primaryDeep)),
+                        child: Text(year.length > 2 ? year.substring(year.length - 2) : year, style: F.mono(10, c: t.primaryDeep)),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(p, style: F.sans(13, w: FontWeight.w600, c: t.ink)),
+                          Text(paper.title, style: F.sans(13, w: FontWeight.w600, c: t.ink)),
                           const SizedBox(height: 2),
-                          Text('${100 + k * 50} Qs · with answer key & solutions', style: F.sans(11, c: t.muted)),
+                          Text('${paper.qs} Qs · with answer key & solutions', style: F.sans(11, c: t.muted)),
                         ]),
                       ),
                       if (free)
@@ -186,19 +185,21 @@ class _ExamHubScreenState extends State<ExamHubScreen> {
     ]);
   }
 
-  Future<void> _openPaper(BuildContext context, AppState app, String key, bool owned) async {
+  Future<void> _openPaper(BuildContext context, AppState app, String key, bool owned, bool free) async {
     if (!owned) {
       final ok = await confirmDialog(context, title: 'Unlock paper?', body: '$key\nUnlock forever for ${Econ.pyqCost} coins.', ok: 'Unlock · ${Econ.pyqCost}');
       if (!ok || !context.mounted) return;
-      if (!app.unlockPaper(key)) {
-        context.toast('Not enough coins');
-        return;
-      }
     }
+    final r = await app.openPaper(key, free: free);
     if (!context.mounted) return;
-    // Practice set drawn from the bank (full PYQ content ships from the backend).
+    if (!r.ok) {
+      context.toast(r.error!);
+      return;
+    }
+    final qs = await resolveQuestions(r.questionIds) ?? paperQuestions(key);
+    if (!context.mounted) return;
     Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => QuizScreen(catId: 'gpsc', kind: 'pyq', label: key, questions: pickQuestions(catById('gpsc'), 10), secsPerQ: 45),
+      builder: (_) => QuizScreen(catId: 'gpsc', kind: 'pyq', label: key, questions: qs, secsPerQ: 45, sessionId: r.sessionId),
     ));
   }
 }

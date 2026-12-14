@@ -12,6 +12,7 @@ import '../state/app_state.dart';
 import '../theme/tokens.dart';
 import '../widgets/coin.dart';
 import '../widgets/common.dart';
+import 'live_duel.dart';
 
 /// 1v1 duel. Opponents are simulated locally (bot with ELO-based accuracy) until
 /// a realtime backend is connected — see README.
@@ -28,7 +29,6 @@ class _DuelScreenState extends State<DuelScreen> {
   final rng = Random();
   _Phase phase = _Phase.invite;
   Friend? opp;
-  late String roomCode = _code();
   List<Question> qs = [];
   int idx = 0, my = 0, their = 0, timeLeft = secs;
   int? myPick, oppPick;
@@ -36,12 +36,6 @@ class _DuelScreenState extends State<DuelScreen> {
   bool revealed = false;
   final picks = <int?>[];
   Timer? _timer;
-
-  String _code() {
-    const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    String p(int n) => List.generate(n, (_) => a[rng.nextInt(a.length)]).join();
-    return '${p(4)}-${p(2)}';
-  }
 
   @override
   void dispose() {
@@ -51,7 +45,8 @@ class _DuelScreenState extends State<DuelScreen> {
 
   void challenge(Friend f) {
     final app = context.read<AppState>();
-    if (!app.spend(Econ.duelStake, '1v1 Duel stake · ${f.name}')) {
+    // Computer matches are free practice when the server economy is on.
+    if (!app.server && !app.spend(Econ.duelStake, '1v1 Duel stake · ${f.name}')) {
       context.toast('You need ${Econ.duelStake} coins to duel.');
       return;
     }
@@ -69,7 +64,8 @@ class _DuelScreenState extends State<DuelScreen> {
 
   void cancelWaiting() {
     _timer?.cancel();
-    context.read<AppState>().earn(Econ.duelStake, 'Duel cancelled · refund');
+    final app = context.read<AppState>();
+    if (!app.server) app.earn(Econ.duelStake, 'Duel cancelled · refund');
     setState(() => phase = _Phase.invite);
   }
 
@@ -180,7 +176,7 @@ class _DuelScreenState extends State<DuelScreen> {
               _setting(t, 'Your record', Text('${app.duelWins}W – ${app.duelLosses}L · ${app.elo} ELO'), last: true),
             ]),
           ),
-          const SectionTitle('Challenge a friend'),
+          SectionTitle(app.server ? 'Practice vs computer (free)' : 'Challenge a friend'),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             child: Column(children: [
@@ -218,33 +214,7 @@ class _DuelScreenState extends State<DuelScreen> {
                 ),
             ]),
           ),
-          Container(
-            margin: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(color: t.soft, borderRadius: BorderRadius.circular(14)),
-            child: Row(children: [
-              const Text('🔗', style: TextStyle(fontSize: 24)),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('Or share a room code', style: F.sans(13, w: FontWeight.w600, c: t.ink)),
-                  const SizedBox(height: 2),
-                  Text('Tap to copy · works without contacts', style: F.sans(11, c: t.muted)),
-                ]),
-              ),
-              Tap(
-                onTap: () {
-                  Clipboard.setData(ClipboardData(text: roomCode));
-                  context.toast('Room code copied');
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: cardDeco(t, r: 8, border: t.muted),
-                  child: Text(roomCode, style: F.mono(16, c: t.ink)),
-                ),
-              ),
-            ]),
-          ),
+          const _LiveCard(),
         ]),
       ),
     );
@@ -494,4 +464,75 @@ class _PulseState extends State<_Pulse> with SingleTickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) => ScaleTransition(scale: Tween(begin: 0.9, end: 1.05).animate(CurvedAnimation(parent: _c, curve: Curves.easeInOut)), child: widget.child);
+}
+
+/// Play a real friend: create a room (share the code) or join one.
+class _LiveCard extends StatefulWidget {
+  const _LiveCard();
+  @override
+  State<_LiveCard> createState() => _LiveCardState();
+}
+
+class _LiveCardState extends State<_LiveCard> {
+  final code = TextEditingController();
+  bool busy = false;
+
+  @override
+  void dispose() {
+    code.dispose();
+    super.dispose();
+  }
+
+  Future<void> _run(Future<void> Function() f) async {
+    setState(() => busy = true);
+    await f();
+    if (mounted) setState(() => busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final app = context.watch<AppState>();
+    return Container(
+      margin: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(color: t.soft, borderRadius: BorderRadius.circular(14)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          const Text('🔗', style: TextStyle(fontSize: 22)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Play a friend live', style: F.sans(13, w: FontWeight.w600, c: t.ink)),
+              const SizedBox(height: 2),
+              Text(app.server ? 'Create a room and share the code, or join theirs' : 'Live rooms turn on once the server is connected', style: F.sans(11, c: t.muted)),
+            ]),
+          ),
+        ]),
+        if (app.server) ...[
+          const SizedBox(height: 12),
+          Row(children: [
+            Expanded(child: PrimaryBtn(busy ? '…' : 'Create room', fontSize: 13, pad: const EdgeInsets.symmetric(vertical: 11), onTap: busy ? null : () => _run(() => LiveDuelScreen.create(context)))),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: cardDeco(t, r: 12),
+                child: TextField(
+                  controller: code,
+                  textCapitalization: TextCapitalization.characters,
+                  style: F.mono(14, c: t.ink),
+                  decoration: InputDecoration(border: InputBorder.none, hintText: 'Room code', hintStyle: F.sans(13, c: t.muted)),
+                  onSubmitted: (_) => _run(() => LiveDuelScreen.join(context, code.text)),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            SecondaryBtn('Join', compact: true, fontSize: 13, pad: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                onTap: busy ? null : () => _run(() => LiveDuelScreen.join(context, code.text))),
+          ]),
+        ],
+      ]),
+    );
+  }
 }

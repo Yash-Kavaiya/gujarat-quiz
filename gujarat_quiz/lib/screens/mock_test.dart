@@ -4,7 +4,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../data/questions.dart';
+import '../services/backend.dart';
 import '../state/app_state.dart';
+import 'quiz.dart' show resolveQuestions;
 import '../theme/tokens.dart';
 import '../widgets/coin.dart';
 import '../widgets/common.dart';
@@ -55,13 +57,17 @@ class MockTestScreen extends StatelessWidget {
             PrimaryBtn(
               app.pro ? 'Start mock →' : 'Start · ${Econ.mockCost} coins →',
               leading: app.pro ? null : const Coin(size: 16),
-              onTap: () {
-                if (!app.pro && !app.spend(Econ.mockCost, 'GPSC Mock Test')) {
-                  context.toast('You need ${Econ.mockCost} coins.');
-                  Navigator.of(context).pushNamed('/shop');
+              onTap: () async {
+                final r = await app.spendItem('mock', cost: app.pro ? 0 : Econ.mockCost, label: 'GPSC Mock Test');
+                if (!context.mounted) return;
+                if (!r.ok) {
+                  context.toast(r.error!);
+                  if (r.error!.contains('coins')) Navigator.of(context).pushNamed('/shop');
                   return;
                 }
-                Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const MockExam()));
+                final qs = await resolveQuestions(r.questionIds);
+                if (!context.mounted) return;
+                Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => MockExam(questions: qs, sessionId: r.sessionId)));
               },
             ),
           ]),
@@ -82,7 +88,9 @@ class MockTestScreen extends StatelessWidget {
 }
 
 class MockExam extends StatefulWidget {
-  const MockExam({super.key});
+  final List<Question>? questions; // server-chosen paper (section-ordered)
+  final String? sessionId;
+  const MockExam({super.key, this.questions, this.sessionId});
   @override
   State<MockExam> createState() => _MockExamState();
 }
@@ -102,9 +110,18 @@ class _MockExamState extends State<MockExam> {
   @override
   void initState() {
     super.initState();
-    final (p, s) = buildMockPaper();
-    qs = p;
-    sectionStart = s;
+    if (widget.questions != null && widget.questions!.isNotEmpty) {
+      qs = widget.questions!;
+      sectionStart = {};
+      for (var i = 0; i < qs.length; i++) {
+        final sec = mockSections.entries.firstWhere((e) => e.value.contains(qs[i].topic), orElse: () => mockSections.entries.first).key;
+        sectionStart.putIfAbsent(sec, () => i);
+      }
+    } else {
+      final (p, s) = buildMockPaper();
+      qs = p;
+      sectionStart = s;
+    }
     duration = qs.length * 72;
     timeLeft = duration;
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -132,17 +149,25 @@ class _MockExamState extends State<MockExam> {
         visited.add(idx);
       });
 
-  void submit() {
+  Future<void> submit() async {
     if (submitted) return;
     submitted = true;
     _timer?.cancel();
     final choices = List<int?>.generate(qs.length, (i) => answers[i]);
     // Exam marks (+2 / −0.66) for display; coins/win use % correct via finishQuiz.
     final app = context.read<AppState>();
-    final outcome = app.finishQuiz(
-      catId: 'mock', kind: 'mock', questions: qs, choices: choices,
-      totalSecs: duration - timeLeft, label: 'GPSC Mock Test',
-    );
+    final QuizOutcome outcome;
+    try {
+      outcome = await app.finishQuiz(
+        catId: 'mock', kind: 'mock', questions: qs, choices: choices,
+        totalSecs: duration - timeLeft, label: 'GPSC Mock Test', sessionId: widget.sessionId,
+      );
+    } on ServerError catch (e) {
+      submitted = false;
+      if (mounted) context.toast('Couldn\'t submit: ${e.message}. Try again.');
+      return;
+    }
+    if (!mounted) return;
     final wrong = answers.entries.where((e) => qs[e.key].answer != e.value).length;
     final marks = outcome.correct * 2 - wrong * 0.66;
     context.toast('Marks: ${marks.toStringAsFixed(2)} / ${qs.length * 2}');

@@ -15,6 +15,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   int phase = 0; // 0 welcome, 1 goal, 2 name, 3 bonus
   String? goal;
   final nameCtl = TextEditingController();
+  final refCtl = TextEditingController();
+  bool claiming = false;
 
   static const goals = [
     ('gpsc', 'GPSC Class 1 & 2', 'Prelims 2026'),
@@ -27,6 +29,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   @override
   void dispose() {
     nameCtl.dispose();
+    refCtl.dispose();
     super.dispose();
   }
 
@@ -155,6 +158,18 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             ),
             const SizedBox(height: 10),
             Text('Shown on leaderboards and in duels. You can change it later.', style: F.sans(13, c: t.muted, h: 1.4)),
+            const SizedBox(height: 18),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+              decoration: cardDeco(t, r: 14),
+              child: TextField(
+                controller: refCtl,
+                textCapitalization: TextCapitalization.characters,
+                style: F.mono(15, c: t.ink),
+                cursorColor: t.primary,
+                decoration: InputDecoration(border: InputBorder.none, hintText: 'Friend\'s referral code (optional)', hintStyle: F.sans(14, c: t.muted)),
+              ),
+            ),
             const Spacer(),
             PrimaryBtn('Continue →', onTap: nameCtl.text.trim().isEmpty ? null : () => setState(() => phase = 3)),
           ]),
@@ -188,7 +203,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             SizedBox(
               width: double.infinity,
               child: PrimaryBtn('Claim & continue',
-                  onTap: () => context.app.completeOnboarding(goalId: goal ?? 'explore', displayName: nameCtl.text)),
+                  onTap: claiming
+                      ? null
+                      : () async {
+                          setState(() => claiming = true);
+                          await context.app.completeOnboarding(goalId: goal ?? 'explore', displayName: nameCtl.text, referral: refCtl.text);
+                        }),
             ),
           ]),
         );
