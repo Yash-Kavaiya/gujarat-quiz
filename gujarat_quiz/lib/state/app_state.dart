@@ -1,0 +1,559 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../data/questions.dart';
+import '../services/backend.dart';
+import '../theme/tokens.dart';
+
+// ─── Economy constants ─────────────────────────────────────────
+class Econ {
+  static const signupBonus = 500;
+  static const referralBonus = 500;
+  static const hintCost = 50;
+  static const dailyEntry = 50;
+  static const mockCost = 100;
+  static const pyqCost = 80;
+  static const freezeCost = 200;
+  static const freezeWeeklyLimit = 2;
+  static const bigWin = 5000;
+  static const duelStake = 100;
+  static const perCorrect = 30;
+  static const perfectBonus = 200;
+  static const winThreshold = 80; // % score to win the big prize
+  static const referralMonthlyCap = 10;
+  static const milestones = {7: 100, 14: 300, 30: 1000, 100: 5000};
+}
+
+class Txn {
+  final String label;
+  final int delta;
+  final DateTime at;
+  final bool big;
+  Txn(this.label, this.delta, this.at, {this.big = false});
+  Map<String, dynamic> toJson() => {'l': label, 'd': delta, 'a': at.toIso8601String(), 'b': big};
+  static Txn fromJson(Map<String, dynamic> j) => Txn(j['l'], j['d'], DateTime.parse(j['a']), big: j['b'] ?? false);
+}
+
+class QuizRecord {
+  final String catId, kind; // kind: practice | daily | mock | duel | pyq
+  final int correct, total, score, earned, avgSecs;
+  final DateTime at;
+  final Map<String, List<int>> topics; // topic -> [correct, total]
+  QuizRecord(this.catId, this.kind, this.correct, this.total, this.score, this.earned, this.avgSecs, this.at, this.topics);
+  Map<String, dynamic> toJson() => {
+        'c': catId, 'k': kind, 'r': correct, 't': total, 's': score, 'e': earned, 'v': avgSecs,
+        'a': at.toIso8601String(), 'tp': topics,
+      };
+  static QuizRecord fromJson(Map<String, dynamic> j) => QuizRecord(
+        j['c'], j['k'], j['r'], j['t'], j['s'], j['e'], j['v'] ?? 0, DateTime.parse(j['a']),
+        (j['tp'] as Map<String, dynamic>).map((k, v) => MapEntry(k, List<int>.from(v))),
+      );
+}
+
+class MistakeCard {
+  final String qid;
+  int missed;
+  DateTime due;
+  MistakeCard(this.qid, this.missed, this.due);
+  Map<String, dynamic> toJson() => {'q': qid, 'm': missed, 'd': due.toIso8601String()};
+  static MistakeCard fromJson(Map<String, dynamic> j) => MistakeCard(j['q'], j['m'], DateTime.parse(j['d']));
+}
+
+class Notif {
+  final String kind, title, sub;
+  final DateTime at;
+  bool unread;
+  final String? action;
+  Notif(this.kind, this.title, this.sub, this.at, {this.unread = true, this.action});
+  Map<String, dynamic> toJson() => {'k': kind, 't': title, 's': sub, 'a': at.toIso8601String(), 'u': unread, 'x': action};
+  static Notif fromJson(Map<String, dynamic> j) =>
+      Notif(j['k'], j['t'], j['s'], DateTime.parse(j['a']), unread: j['u'], action: j['x']);
+}
+
+class QuizOutcome {
+  final String catId, kind;
+  final int correct, total, score, earned;
+  final bool won;
+  final Map<String, List<int>> topics;
+  final int avgSecs;
+  const QuizOutcome({
+    required this.catId, required this.kind, required this.correct, required this.total,
+    required this.score, required this.earned, required this.won, required this.topics, required this.avgSecs,
+  });
+}
+
+String dayKey(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
+
+/// Single source of truth. Persisted as JSON in SharedPreferences.
+class AppState extends ChangeNotifier {
+  static const _key = 'gq_state_v1';
+  SharedPreferences? _prefs;
+  DateTime Function() clock = DateTime.now;
+
+  // Profile
+  bool onboarded = false;
+  String name = 'Aakash P.';
+  String goal = 'gpsc';
+  String themeName = 'saffron';
+
+  // Economy & inventory
+  int coins = 0;
+  int hints = 0;
+  int freezes = 0;
+  bool pro = false;
+  List<DateTime> freezePurchases = [];
+  List<Txn> txns = [];
+  int referralsThisMonth = 0;
+
+  // Streak
+  int streak = 0;
+  int longestStreak = 0;
+  Set<String> playedDays = {};
+  Set<String> frozenDays = {};
+  Set<int> claimedMilestones = {};
+
+  // Learning
+  List<QuizRecord> history = [];
+  List<MistakeCard> mistakes = [];
+  Set<String> bookmarkedCapsules = {};
+  Set<String> trackedExams = {'gpsc', 'gsssb'};
+  Set<String> unlockedPapers = {};
+  String? lastDailyDay;
+  int duelWins = 0, duelLosses = 0;
+  int elo = 1420;
+
+  List<Notif> notifs = [];
+
+  Tk get t => Tk.byName(themeName);
+  String get initials {
+    final p = name.trim().split(RegExp(r'\s+')).where((s) => s.isNotEmpty).toList();
+    if (p.isEmpty) return 'GQ';
+    return (p.first[0] + (p.length > 1 ? p[1][0] : '')).toUpperCase();
+  }
+
+  String get referralCode =>
+      '${name.split(' ').first.toUpperCase().replaceAll(RegExp(r'[^A-Z]'), '')}${Econ.referralBonus}';
+
+  // ─── Persistence ─────────────────────────────────────────────
+  Future<void> load() async {
+    _prefs = await SharedPreferences.getInstance();
+    final raw = _prefs!.getString(_key);
+    if (raw != null) {
+      try {
+        _fromJson(jsonDecode(raw));
+      } catch (e) {
+        debugPrint('State load failed: $e');
+      }
+    }
+    _reconcileStreak();
+    notifyListeners();
+  }
+
+  void _save() {
+    final j = _toJson();
+    _prefs?.setString(_key, jsonEncode(j));
+    if (onboarded) Backend.I.saveUserState(j, name: name, weeklyPoints: weeklyPoints, weekId: weekId(clock()));
+  }
+
+  /// Replaces local progress with the copy saved in the cloud (if any).
+  Future<bool> restoreFromCloud() async {
+    final remote = await Backend.I.loadUserState();
+    if (remote == null || remote['onboarded'] != true) return false;
+    _fromJson(remote);
+    _reconcileStreak();
+    _prefs?.setString(_key, jsonEncode(_toJson()));
+    notifyListeners();
+    return true;
+  }
+
+  /// Pushes current progress to the cloud right away (e.g. after creating an account).
+  void syncNow() => _save();
+
+  void _commit() {
+    _save();
+    notifyListeners();
+  }
+
+  Map<String, dynamic> _toJson() => {
+        'onboarded': onboarded, 'name': name, 'goal': goal, 'theme': themeName,
+        'coins': coins, 'hints': hints, 'freezes': freezes, 'pro': pro,
+        'freezePurchases': freezePurchases.map((d) => d.toIso8601String()).toList(),
+        'txns': txns.map((x) => x.toJson()).toList(),
+        'referrals': referralsThisMonth,
+        'streak': streak, 'longest': longestStreak,
+        'played': playedDays.toList(), 'frozen': frozenDays.toList(),
+        'milestones': claimedMilestones.toList(),
+        'history': history.map((x) => x.toJson()).toList(),
+        'mistakes': mistakes.map((x) => x.toJson()).toList(),
+        'bookmarks': bookmarkedCapsules.toList(),
+        'tracked': trackedExams.toList(),
+        'papers': unlockedPapers.toList(),
+        'lastDaily': lastDailyDay,
+        'duelW': duelWins, 'duelL': duelLosses, 'elo': elo,
+        'notifs': notifs.map((x) => x.toJson()).toList(),
+      };
+
+  void _fromJson(Map<String, dynamic> j) {
+    onboarded = j['onboarded'] ?? false;
+    name = j['name'] ?? name;
+    goal = j['goal'] ?? goal;
+    themeName = j['theme'] ?? themeName;
+    coins = j['coins'] ?? 0;
+    hints = j['hints'] ?? 0;
+    freezes = j['freezes'] ?? 0;
+    pro = j['pro'] ?? false;
+    freezePurchases = ((j['freezePurchases'] ?? []) as List).map((s) => DateTime.parse(s)).toList();
+    txns = ((j['txns'] ?? []) as List).map((x) => Txn.fromJson(x)).toList();
+    referralsThisMonth = j['referrals'] ?? 0;
+    streak = j['streak'] ?? 0;
+    longestStreak = j['longest'] ?? 0;
+    playedDays = Set<String>.from(j['played'] ?? []);
+    frozenDays = Set<String>.from(j['frozen'] ?? []);
+    claimedMilestones = Set<int>.from(j['milestones'] ?? []);
+    history = ((j['history'] ?? []) as List).map((x) => QuizRecord.fromJson(x)).toList();
+    mistakes = ((j['mistakes'] ?? []) as List).map((x) => MistakeCard.fromJson(x)).toList();
+    bookmarkedCapsules = Set<String>.from(j['bookmarks'] ?? []);
+    trackedExams = Set<String>.from(j['tracked'] ?? trackedExams);
+    unlockedPapers = Set<String>.from(j['papers'] ?? []);
+    lastDailyDay = j['lastDaily'];
+    duelWins = j['duelW'] ?? 0;
+    duelLosses = j['duelL'] ?? 0;
+    elo = j['elo'] ?? elo;
+    notifs = ((j['notifs'] ?? []) as List).map((x) => Notif.fromJson(x)).toList();
+  }
+
+  Future<void> resetAll() async {
+    await _prefs?.remove(_key);
+    final fresh = AppState();
+    _fromJson(fresh._toJson());
+    notifyListeners();
+  }
+
+  // ─── Coins ───────────────────────────────────────────────────
+  bool canAfford(int n) => coins >= n;
+
+  bool spend(int n, String label) {
+    if (coins < n) return false;
+    coins -= n;
+    txns.insert(0, Txn(label, -n, clock()));
+    _commit();
+    return true;
+  }
+
+  void earn(int n, String label, {bool big = false}) {
+    if (n <= 0) return;
+    coins += n;
+    txns.insert(0, Txn(label, n, clock(), big: big));
+    _commit();
+  }
+
+  void _notify(String kind, String title, String sub, {String? action}) {
+    notifs.insert(0, Notif(kind, title, sub, clock(), action: action));
+    if (notifs.length > 50) notifs.removeLast();
+  }
+
+  // ─── Onboarding ──────────────────────────────────────────────
+  void completeOnboarding({required String goalId, String? displayName}) {
+    onboarded = true;
+    goal = goalId;
+    if (displayName != null && displayName.trim().isNotEmpty) name = displayName.trim();
+    coins = 0;
+    txns = [];
+    earn(Econ.signupBonus, 'Signup bonus');
+    _notify('coin', 'Welcome! +${Econ.signupBonus} coins', 'Enough for 5 practice quizzes or 1 full mock');
+    _notify('streak', 'Start your streak today', 'Play 1 quiz before midnight');
+    _commit();
+  }
+
+  void setTheme(String n) {
+    themeName = n;
+    _commit();
+  }
+
+  void setName(String n) {
+    if (n.trim().isEmpty) return;
+    name = n.trim();
+    _commit();
+  }
+
+  // ─── Streak ──────────────────────────────────────────────────
+  /// Called on launch: consumes owned freezes for missed days, else resets streak.
+  void _reconcileStreak() {
+    if (playedDays.isEmpty && frozenDays.isEmpty) return;
+    final today = _dateOnly(clock());
+    final yesterday = today.subtract(const Duration(days: 1));
+    final covered = {...playedDays, ...frozenDays};
+    final last = covered.map(DateTime.parse).reduce((a, b) => a.isAfter(b) ? a : b);
+    if (!last.isBefore(yesterday)) return; // played today or yesterday — fine
+    var d = last.add(const Duration(days: 1));
+    while (!d.isAfter(yesterday)) {
+      if (freezes > 0) {
+        freezes--;
+        frozenDays.add(dayKey(d));
+        _notify('streak', 'Streak Freeze used', 'Protected ${d.day}/${d.month} — your streak is safe');
+      } else {
+        if (streak > 0) _notify('streak', 'Streak lost', 'You missed a day. Start a new streak today!');
+        streak = 0;
+        break;
+      }
+      d = d.add(const Duration(days: 1));
+    }
+    _save();
+  }
+
+  bool get playedToday => playedDays.contains(dayKey(clock()));
+
+  void _markPlayed() {
+    final today = _dateOnly(clock());
+    final k = dayKey(today);
+    if (playedDays.contains(k)) return;
+    final y = dayKey(today.subtract(const Duration(days: 1)));
+    final continues = playedDays.contains(y) || frozenDays.contains(y);
+    streak = continues ? streak + 1 : 1;
+    playedDays.add(k);
+    if (streak > longestStreak) longestStreak = streak;
+    Econ.milestones.forEach((days, reward) {
+      if (streak >= days && !claimedMilestones.contains(days)) {
+        claimedMilestones.add(days);
+        coins += reward;
+        txns.insert(0, Txn('Streak milestone · ${days}d', reward, clock()));
+        _notify('streak', '$days-day streak! +${inr(reward)} coins', 'Milestone reward claimed');
+      }
+    });
+  }
+
+  int get freezesBoughtThisWeek {
+    final now = clock();
+    final weekStart = _dateOnly(now).subtract(Duration(days: now.weekday - 1));
+    return freezePurchases.where((d) => !d.isBefore(weekStart)).length;
+  }
+
+  /// Returns null on success, or an error message.
+  String? buyFreeze() {
+    if (freezesBoughtThisWeek >= Econ.freezeWeeklyLimit) return 'Limit of ${Econ.freezeWeeklyLimit} freezes per week reached';
+    if (!spend(Econ.freezeCost, 'Streak Freeze')) return 'Not enough coins';
+    freezes++;
+    freezePurchases.add(clock());
+    _commit();
+    return null;
+  }
+
+  // ─── Quiz lifecycle ──────────────────────────────────────────
+  bool get dailyDoneToday => lastDailyDay == dayKey(clock());
+
+  void useHint() {
+    if (hints > 0) {
+      hints--;
+      _commit();
+    } else {
+      spend(Econ.hintCost, 'Hint · 50/50');
+    }
+  }
+
+  bool canUseHint() => hints > 0 || coins >= Econ.hintCost;
+
+  void recordWrong(String qid) {
+    final ex = mistakes.where((m) => m.qid == qid);
+    if (ex.isNotEmpty) {
+      ex.first.missed++;
+      ex.first.due = clock();
+    } else {
+      mistakes.add(MistakeCard(qid, 1, clock()));
+    }
+  }
+
+  /// Applies rewards, history, streak and notifications. Returns the final outcome.
+  QuizOutcome finishQuiz({
+    required String catId,
+    required String kind,
+    required List<Question> questions,
+    required List<int?> choices,
+    required int totalSecs,
+    String label = '',
+  }) {
+    var correct = 0;
+    final topics = <String, List<int>>{};
+    for (var i = 0; i < questions.length; i++) {
+      final q = questions[i];
+      final ok = choices.length > i && choices[i] == q.answer;
+      if (ok) correct++;
+      if (!ok && choices.length > i) recordWrong(q.id);
+      final tp = topics.putIfAbsent(q.topic, () => [0, 0]);
+      tp[1]++;
+      if (ok) tp[0]++;
+    }
+    final total = questions.length;
+    final score = total == 0 ? 0 : (correct * 100 / total).round();
+    final bigPrize = (kind == 'daily' || kind == 'mock') && score >= Econ.winThreshold;
+    final earned = bigPrize
+        ? Econ.bigWin
+        : kind == 'duel'
+            ? 0
+            : correct * Econ.perCorrect + (score >= Econ.winThreshold ? Econ.perfectBonus : 0);
+    if (kind == 'daily') lastDailyDay = dayKey(clock());
+    final rec = QuizRecord(catId, kind, correct, total, score, earned,
+        total == 0 ? 0 : (totalSecs / total).round(), clock(), topics);
+    history.add(rec);
+    _markPlayed();
+    if (earned > 0) {
+      coins += earned;
+      txns.insert(0, Txn(bigPrize ? '${kind == 'mock' ? 'Mock Test' : 'Daily Challenge'} · Win' : 'Quiz reward ($score%)',
+          earned, clock(), big: bigPrize));
+    }
+    if (bigPrize) _notify('coin', 'You won ${inr(Econ.bigWin)} coins', '$label · $score% score');
+    _commit();
+    return QuizOutcome(
+      catId: catId, kind: kind, correct: correct, total: total, score: score,
+      earned: earned, won: bigPrize, topics: topics, avgSecs: rec.avgSecs,
+    );
+  }
+
+  void settleDuel({required bool won, required bool draw, required String opponent}) {
+    if (draw) {
+      earn(Econ.duelStake, 'Duel draw · refund');
+    } else if (won) {
+      duelWins++;
+      elo += 16;
+      earn(Econ.duelStake * 2, '1v1 Duel won · $opponent');
+    } else {
+      duelLosses++;
+      elo -= 14;
+      _commit();
+    }
+  }
+
+  // ─── Mistakes (spaced repetition) ────────────────────────────
+  List<MistakeCard> get dueMistakes {
+    final now = clock();
+    final d = mistakes.where((m) => !m.due.isAfter(now) && qByIdOrNull(m.qid) != null).toList()..sort((a, b) => a.due.compareTo(b.due));
+    return d;
+  }
+
+  void rateMistake(String qid, Duration next) {
+    final m = mistakes.firstWhere((m) => m.qid == qid);
+    m.due = clock().add(next);
+    _commit();
+  }
+
+  // ─── Misc toggles ────────────────────────────────────────────
+  void toggleBookmark(String capsuleId) {
+    bookmarkedCapsules.contains(capsuleId) ? bookmarkedCapsules.remove(capsuleId) : bookmarkedCapsules.add(capsuleId);
+    _commit();
+  }
+
+  void toggleTrack(String examId) {
+    trackedExams.contains(examId) ? trackedExams.remove(examId) : trackedExams.add(examId);
+    _commit();
+  }
+
+  bool unlockPaper(String key) {
+    if (unlockedPapers.contains(key)) return true;
+    if (!spend(Econ.pyqCost, 'PYQ · $key')) return false;
+    unlockedPapers.add(key);
+    _commit();
+    return true;
+  }
+
+  void markRead(int i) {
+    notifs[i].unread = false;
+    _commit();
+  }
+
+  void markAllRead() {
+    for (final n in notifs) {
+      n.unread = false;
+    }
+    _commit();
+  }
+
+  int get unreadCount => notifs.where((n) => n.unread).length;
+
+  // ─── Shop (demo purchases — wire to in_app_purchase for production) ─
+  void purchaseCoins(int amount, int inrPrice) => earn(amount, 'Coin pack · ₹$inrPrice');
+  void purchaseHints(int n, int inrPrice) {
+    hints += n;
+    txns.insert(0, Txn('$n Hints · ₹$inrPrice', 0, clock()));
+    _commit();
+  }
+
+  void purchaseFreezePack() {
+    freezes++;
+    txns.insert(0, Txn('Streak Freeze · ₹79', 0, clock()));
+    _commit();
+  }
+
+  void activatePro(String label) {
+    pro = true;
+    txns.insert(0, Txn(label, 0, clock()));
+    _notify('coin', 'Welcome to $label', 'Ad-free, unlimited mocks, all 25 categories');
+    _commit();
+  }
+
+  // ─── Derived stats ───────────────────────────────────────────
+  int get quizzesTaken => history.length;
+
+  int get accuracy {
+    final t = history.fold<int>(0, (a, r) => a + r.total);
+    if (t == 0) return 0;
+    return (history.fold<int>(0, (a, r) => a + r.correct) * 100 / t).round();
+  }
+
+  /// Accuracy change: last 5 quizzes vs. the earlier ones.
+  int get accuracyTrend {
+    if (history.length < 6) return 0;
+    int acc(Iterable<QuizRecord> rs) {
+      final t = rs.fold<int>(0, (a, r) => a + r.total);
+      return t == 0 ? 0 : (rs.fold<int>(0, (a, r) => a + r.correct) * 100 / t).round();
+    }
+    final recent = history.sublist(history.length - 5);
+    final older = history.sublist(0, history.length - 5);
+    return acc(recent) - acc(older);
+  }
+
+  Map<String, int> get topicMastery {
+    final agg = <String, List<int>>{};
+    for (final r in history) {
+      r.topics.forEach((k, v) {
+        final a = agg.putIfAbsent(k, () => [0, 0]);
+        a[0] += v[0];
+        a[1] += v[1];
+      });
+    }
+    return agg.map((k, v) => MapEntry(k, v[1] == 0 ? 0 : (v[0] * 100 / v[1]).round()));
+  }
+
+  /// Rolling accuracy series for the chart.
+  List<int> accuracySeries(String range) {
+    final now = clock();
+    Iterable<QuizRecord> rs = history;
+    if (range == '7d') rs = history.where((r) => now.difference(r.at).inDays < 7);
+    if (range == '30d') rs = history.where((r) => now.difference(r.at).inDays < 30);
+    var c = 0, t = 0;
+    final out = <int>[];
+    for (final r in rs) {
+      c += r.correct;
+      t += r.total;
+      out.add(t == 0 ? 0 : (c * 100 / t).round());
+    }
+    return out;
+  }
+
+  /// Points this week (leaderboard): 10 per correct answer + win bonuses.
+  int get weeklyPoints {
+    final now = clock();
+    final weekStart = _dateOnly(now).subtract(Duration(days: now.weekday - 1));
+    return history.where((r) => !r.at.isBefore(weekStart)).fold(0, (a, r) => a + r.correct * 10 + (r.score >= 80 ? 50 : 0));
+  }
+
+  /// Estimated weekly rank among ~2,400 aspirants (demo distribution).
+  int get weeklyRank {
+    final p = weeklyPoints;
+    if (p >= 4820) return 1;
+    // Exponential-ish distribution between 0 and the top score.
+    final frac = 1 - (p / 4820);
+    return (1 + 2400 * frac * frac).round().clamp(1, 2400);
+  }
+}

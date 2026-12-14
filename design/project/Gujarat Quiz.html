@@ -1,0 +1,252 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gujarat Quiz — Interactive Prototype</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500;1,9..144,600&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; padding: 0; font-family: 'Inter', -apple-system, system-ui, sans-serif; background: #EDE8DE; overscroll-behavior: none; -webkit-font-smoothing: antialiased;}
+  * { box-sizing: border-box; }
+  @keyframes coin-spin { to { transform: rotateY(360deg); } }
+  @keyframes coin-float { 0%,100% { transform: translateY(0);} 50% { transform: translateY(-10px);} }
+  @keyframes coin-pop { 0% { transform: translate(-50%, -20%) scale(0.6); opacity: 0; } 25% { transform: translate(-50%, -60%) scale(1.1); opacity: 1; } 75% { opacity: 1; } 100% { transform: translate(-50%, -120%) scale(1); opacity: 0;} }
+  @keyframes coin-fly { 0% { transform: translate(-50%, -50%) scale(0.4); opacity: 1; } 100% { transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(0.8); opacity: 0;} }
+  @keyframes slideUp { from { transform: translateY(100%); } to { transform: translateY(0);} }
+  @keyframes fadeIn { from { opacity: 0;} to { opacity: 1;} }
+  ::-webkit-scrollbar { display: none; }
+</style>
+</head>
+<body>
+<template id="__bundler_thumbnail">
+<svg viewBox="0 0 1200 800" xmlns="http://www.w3.org/2000/svg">
+<rect width="1200" height="800" fill="#F3F1FA"/>
+<g transform="translate(600 400)">
+<circle r="190" fill="#C48718"/>
+<circle r="155" fill="#F4C13A" stroke="#8B5A0F" stroke-width="6"/>
+<text x="0" y="60" text-anchor="middle" font-family="Georgia, serif" font-size="160" font-weight="700" fill="#6B3E05">G</text>
+</g>
+<text x="600" y="700" text-anchor="middle" font-family="Georgia, serif" font-size="38" font-weight="500" fill="#0D0F22" font-style="italic" letter-spacing="2">Gujarat Quiz</text>
+</svg>
+</template>
+<div id="root"></div>
+
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+
+<script type="text/babel" src="components/ios-frame.jsx"></script>
+<script type="text/babel" src="components/coin.jsx"></script>
+<script type="text/babel" src="components/screens.jsx"></script>
+<script type="text/babel" src="components/features.jsx"></script>
+<script type="text/babel" src="components/features2.jsx"></script>
+
+<script type="text/babel">
+const { useState, useEffect, useMemo } = React;
+
+const TWEAKS = /*EDITMODE-BEGIN*/{
+  "theme": "saffron",
+  "coins": 7900,
+  "streak": 20,
+  "startAt": "home",
+  "resultState": "normal"
+}/*EDITMODE-END*/;
+
+function App() {
+  const saved = (()=>{ try { return JSON.parse(localStorage.getItem('gq_state')) || {}; } catch { return {}; } })();
+  const [tweaks, setTweaks] = useState({ ...TWEAKS, ...saved });
+  const [showTweaks, setShowTweaks] = useState(false);
+  const t = TOKENS[tweaks.theme] || TOKENS.saffron;
+
+  const [screen, setScreen] = useState(tweaks.startAt || 'home');
+  const [catId, setCatId] = useState('gpsc');
+  const [coins, setCoins] = useState(tweaks.coins);
+  const [streak] = useState(tweaks.streak);
+  const [result, setResult] = useState(null);
+  const [referralOpen, setReferralOpen] = useState(false);
+
+  useEffect(() => { setCoins(tweaks.coins); }, [tweaks.coins]);
+
+  // Tweaks protocol
+  useEffect(() => {
+    function onMsg(e) {
+      if (e.data?.type === '__activate_edit_mode') setShowTweaks(true);
+      if (e.data?.type === '__deactivate_edit_mode') setShowTweaks(false);
+    }
+    window.addEventListener('message', onMsg);
+    window.parent.postMessage({ type: '__edit_mode_available' }, '*');
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
+
+  function updateTweak(k, v) {
+    const nx = { ...tweaks, [k]: v };
+    setTweaks(nx);
+    try { localStorage.setItem('gq_state', JSON.stringify(nx)); } catch {}
+    window.parent.postMessage({ type: '__edit_mode_set_keys', edits: { [k]: v } }, '*');
+  }
+
+  function startQuiz(id, isChallenge) {
+    const cat = require_cat(id);
+    if (coins < cat.cost) return;
+    setCoins(c => c - cat.cost);
+    setCatId(id);
+    setScreen('quiz');
+  }
+  function require_cat(id) {
+    // lightweight lookup mirroring CATEGORIES in screens.jsx
+    const fallback = { id, cost: 60 };
+    return fallback;
+  }
+
+  function finishQuiz(r) {
+    // Force win/fail based on tweak for demonstration
+    if (tweaks.resultState === 'win') { r = { ...r, won: true, score: Math.max(r.score, 88), earned: 5000 }; }
+    if (tweaks.resultState === 'normal' && r.won) { r = { ...r, won: false }; }
+    setCoins(c => c + (r.won ? 5000 : r.earned));
+    setResult(r);
+    setScreen('results');
+  }
+
+  let screenEl = null;
+  if (screen === 'onboard')    screenEl = <Onboarding t={t} onDone={() => { setCoins(500); setScreen('home'); }} />;
+  else if (screen === 'home')  screenEl = <Home t={t} coins={coins} streak={streak}
+                                    onCategory={(id, chal) => startQuiz(id, chal)}
+                                    onNav={setScreen}
+                                    onProfile={() => setScreen('profile')}
+                                    onLeaderboard={() => setScreen('leader')}
+                                    onReferral={() => setReferralOpen(true)} />;
+  else if (screen === 'browse') screenEl = <Browse t={t} coins={coins} streak={streak}
+                                    onCategory={startQuiz} onNav={setScreen}
+                                    onProfile={() => setScreen('profile')}/>;
+  else if (screen === 'quiz')  screenEl = <Quiz t={t} categoryId={catId} coins={coins}
+                                    onFinish={finishQuiz} onBack={() => setScreen('home')}/>;
+  else if (screen === 'results') screenEl = <Results t={t} result={result}
+                                    onHome={() => setScreen('home')}
+                                    onRetry={() => setScreen('quiz')}/>;
+  else if (screen === 'leader') screenEl = <Leaderboard t={t} coins={coins} streak={streak}
+                                    onNav={setScreen} onProfile={() => setScreen('profile')}/>;
+  else if (screen === 'profile') screenEl = <Profile t={t} coins={coins} streak={streak}
+                                    onNav={setScreen}
+                                    onProfile={() => setScreen('profile')}
+                                    onReferral={() => setReferralOpen(true)}/>;
+  else if (screen === 'mock') screenEl = <MockTest t={t} onBack={() => setScreen('home')}
+                                    onSubmit={() => { setResult({ correct: 64, total: 100, score: 88, earned: 5000, won: true, category: { name: 'GPSC Mock', short: 'GPSC' }, answers: [] }); setCoins(c => c + 5000); setScreen('results'); }}/>;
+  else if (screen === 'shop') screenEl = <CoinShop t={t} coins={coins} streak={streak}
+                                    onBack={() => setScreen('profile')} onNav={setScreen}
+                                    onProfile={() => setScreen('profile')}
+                                    onPurchase={(kind, amt) => kind === 'coins' && setCoins(c => c + amt)}/>;
+  else if (screen === 'streak') screenEl = <StreakCalendar t={t} coins={coins} streak={streak}
+                                    onBack={() => setScreen('home')} onNav={setScreen}
+                                    onProfile={() => setScreen('profile')}/>;
+  else if (screen === 'notes') screenEl = <StudyNotes t={t} coins={coins} streak={streak}
+                                    onBack={() => setScreen('home')} onNav={setScreen}
+                                    onProfile={() => setScreen('profile')}/>;
+  else if (screen === 'duel') screenEl = <Challenge t={t} coins={coins} streak={streak}
+                                    onBack={() => setScreen('home')} onNav={setScreen}
+                                    onProfile={() => setScreen('profile')}/>;
+  else if (screen === 'analytics') screenEl = <Analytics t={t} coins={coins} streak={streak} onNav={setScreen} onProfile={() => setScreen('profile')}/>;
+  else if (screen === 'mistakes') screenEl = <MistakesReview t={t} coins={coins} streak={streak} onNav={setScreen} onProfile={() => setScreen('profile')}/>;
+  else if (screen === 'exams') screenEl = <ExamHub t={t} coins={coins} streak={streak} onNav={setScreen} onProfile={() => setScreen('profile')}/>;
+  else if (screen === 'notifs') screenEl = <Notifications t={t} coins={coins} streak={streak} onNav={setScreen} onProfile={() => setScreen('profile')}/>;
+
+  return (
+    <div style={{
+      minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center',
+      padding: '40px 20px', background: `radial-gradient(ellipse at top, ${t.soft} 0%, #EDE8DE 60%)`,
+    }}>
+      <div data-screen-label={`01 ${screen}`} style={{ position: 'relative' }}>
+        <IOSDevice dark={tweaks.theme === 'midnight'}>
+          <div style={{ position: 'relative', height: '100%' }}>
+            {screenEl}
+            {referralOpen && <ReferralSheet t={t} onClose={() => setReferralOpen(false)}/>}
+          </div>
+        </IOSDevice>
+      </div>
+
+      {showTweaks && <TweaksPanel tweaks={tweaks} update={updateTweak}
+                      screen={screen} setScreen={setScreen}
+                      onClose={() => setShowTweaks(false)}/>}
+    </div>
+  );
+}
+
+function TweaksPanel({ tweaks, update, screen, setScreen, onClose }) {
+  return (
+    <div style={{
+      position: 'fixed', right: 20, bottom: 20, width: 280,
+      background: '#1B140A', color: '#F2EAD9', borderRadius: 20, padding: 18,
+      fontFamily: "'Inter', sans-serif", fontSize: 13,
+      boxShadow: '0 20px 60px rgba(0,0,0,0.4)', zIndex: 1000,
+    }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+        <div style={{ fontFamily: "'Fraunces', serif", fontSize: 18, fontWeight: 600 }}>Tweaks</div>
+        <div onClick={onClose} style={{ opacity: 0.6, cursor: 'pointer', fontSize: 18 }}>×</div>
+      </div>
+
+      <TLabel>Theme</TLabel>
+      <div style={{ display: 'flex', gap: 6, marginBottom: 14 }}>
+        {['saffron','indigo','midnight'].map(th => (
+          <div key={th} onClick={() => update('theme', th)} style={{
+            flex: 1, padding: '8px 0', textAlign: 'center', borderRadius: 10,
+            background: tweaks.theme === th ? '#F4C13A' : 'rgba(255,255,255,0.06)',
+            color: tweaks.theme === th ? '#1B140A' : '#F2EAD9',
+            fontWeight: 600, fontSize: 11, textTransform: 'capitalize',
+            cursor: 'pointer',
+          }}>{th}</div>
+        ))}
+      </div>
+
+      <TLabel>Jump to screen</TLabel>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginBottom: 14 }}>
+        {[['onboard','Onboarding'],['home','Home'],['browse','Categories'],['quiz','Quiz'],['mock','Mock Test'],['shop','Coin Shop'],['streak','Streak'],['notes','Notes'],['duel','1v1 Duel'],['analytics','Analytics'],['mistakes','Mistakes'],['exams','Exam Hub'],['notifs','Inbox'],['leader','Leaderboard'],['profile','Profile']].map(([id,label]) => (
+          <div key={id} onClick={() => setScreen(id)} style={{
+            padding: '7px 10px', borderRadius: 8,
+            background: screen === id ? '#F4C13A' : 'rgba(255,255,255,0.06)',
+            color: screen === id ? '#1B140A' : '#F2EAD9',
+            fontWeight: 600, fontSize: 11, cursor: 'pointer', textAlign: 'center',
+          }}>{label}</div>
+        ))}
+      </div>
+
+      <TLabel>Coin balance</TLabel>
+      <input type="range" min="0" max="10000" step="50"
+             value={tweaks.coins}
+             onChange={e => update('coins', +e.target.value)}
+             style={{ width: '100%', accentColor: '#F4C13A' }}/>
+      <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 13, fontWeight: 700, color: '#F4C13A', marginBottom: 14 }}>
+        {tweaks.coins.toLocaleString('en-IN')}
+      </div>
+
+      <TLabel>Streak (days)</TLabel>
+      <input type="range" min="0" max="30" step="1"
+             value={tweaks.streak}
+             onChange={e => update('streak', +e.target.value)}
+             style={{ width: '100%', accentColor: '#F4C13A' }}/>
+      <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 13, fontWeight: 700, color: '#F4C13A', marginBottom: 14 }}>
+        {tweaks.streak}
+      </div>
+
+      <TLabel>Result screen</TLabel>
+      <div style={{ display: 'flex', gap: 6 }}>
+        {[['win','Big Win (5,000)'],['normal','Regular']].map(([id,label]) => (
+          <div key={id} onClick={() => update('resultState', id)} style={{
+            flex: 1, padding: '8px 0', textAlign: 'center', borderRadius: 8,
+            background: tweaks.resultState === id ? '#F4C13A' : 'rgba(255,255,255,0.06)',
+            color: tweaks.resultState === id ? '#1B140A' : '#F2EAD9',
+            fontWeight: 600, fontSize: 10, cursor: 'pointer',
+          }}>{label}</div>
+        ))}
+      </div>
+    </div>
+  );
+}
+function TLabel({ children }) {
+  return <div style={{ fontSize: 10, letterSpacing: 1.5, textTransform: 'uppercase', opacity: 0.6, fontWeight: 700, marginBottom: 6 }}>{children}</div>;
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>

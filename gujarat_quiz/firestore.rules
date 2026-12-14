@@ -1,0 +1,44 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function validQuestion(d) {
+      return d.q is string && d.q.size() > 0 && d.q.size() < 2000
+        && d.opts is list && d.opts.size() >= 2 && d.opts.size() <= 6
+        && d.answer is int && d.answer >= 0 && d.answer < d.opts.size()
+        && d.topic is string && d.active is bool;
+    }
+
+    // Question bank: any app user can read; only admins write.
+    match /questions/{id} {
+      allow read: if signedIn();
+      allow create, update: if isAdmin() && validQuestion(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Each user's synced progress.
+    match /users/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+
+    // Weekly leaderboard: read by all users, each writes only their own entry.
+    match /leaderboard/{week}/entries/{uid} {
+      allow read: if signedIn();
+      allow write: if signedIn() && request.auth.uid == uid
+        && request.resource.data.points is int
+        && request.resource.data.points >= 0
+        && request.resource.data.points <= 100000
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 40;
+    }
+
+    // Admin allowlist — create these docs by hand in the Firebase console.
+    match /admins/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+  }
+}

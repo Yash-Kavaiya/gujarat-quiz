@@ -41,3 +41,13 @@ gradle :app:testDebugUnitTest    # unit + Robolectric tests
 ```
 
 Requires Android SDK 36 and JDK 17+. The database migrates from v2 to v3 without losing data.
+
+## Flutter app + Firebase (Android · iOS · Web)
+
+`gujarat_quiz/` is a cross-platform Flutter version of the app, built from the Claude Design prototype in `design/`. It adds:
+
+- **Firebase**: anonymous + email accounts, cloud sync of progress, a live weekly leaderboard, and questions loaded from Firestore
+- **Admin panel** (`/#/admin` on the web app): bulk upload of questions from CSV / JSON with per-row validation and duplicate detection, plus a question bank manager
+- **Web app** on Firebase Hosting, auto-deployed by `.github/workflows/flutter.yml`
+
+Setup and deployment: [`gujarat_quiz/README.md`](gujarat_quiz/README.md).
