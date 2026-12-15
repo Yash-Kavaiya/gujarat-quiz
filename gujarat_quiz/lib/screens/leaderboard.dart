@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
-import '../data/content.dart';
+import '../data/content.dart' show LbRow;
 import '../services/backend.dart';
 import '../state/app_state.dart';
 import '../theme/tokens.dart';
@@ -15,57 +15,89 @@ class LeaderboardScreen extends StatelessWidget {
     final t = context.t;
     final app = context.watch<AppState>();
     final be = context.watch<Backend>();
-    final pts = app.weeklyPoints;
-    return FutureBuilder<(List<LbRow>, int?)?>(
-      key: ValueKey('$pts-${be.user?.uid}'),
-      future: be.weeklyLeaderboard(weekId(DateTime.now()), pts),
+    return FutureBuilder<WeeklyBoard?>(
+      // Refetch when this player's points change or they switch account.
+      key: ValueKey('${app.weeklyPoints}-${be.user?.uid}'),
+      future: be.weeklyLeaderboard(weekId(DateTime.now())),
       builder: (context, snap) {
-        final live = snap.data;
-        // Live board needs at least 3 players for the podium; otherwise show the demo board.
-        if (live != null && live.$1.length >= 3) {
-          final rows = live.$1.map((r) => (r, r.name == 'You')).toList();
-          final myRank = live.$2 ?? 9999;
-          final top = rows.take(3).toList();
-          final rest = rows.skip(3).take(20).toList();
-          return _board(context, t, app, top, rest, myRank, pts, liveBoard: true);
+        final board = snap.data;
+        final Widget body;
+        if (snap.connectionState != ConnectionState.done) {
+          body = Padding(padding: const EdgeInsets.all(40), child: Center(child: CircularProgressIndicator(color: t.primary)));
+        } else if (board == null) {
+          body = _note(t, 'Can\'t load the leaderboard', 'Check your internet connection and open this tab again.');
+        } else if (board.top.isEmpty) {
+          body = _note(t, 'No scores yet this week', 'Every correct answer earns 10 points, plus 50 for any quiz scored 80% or more. Play a quiz to take the top spot.');
+        } else {
+          body = _board(context, t, board);
         }
-        final rank = app.weeklyRank;
-        final rows = [...leaderboardSeed.map((r) => (r, false))];
-        if (rank <= 6) rows.insert(rank - 1, (LbRow('You', app.name, pts, null), true));
-        return _board(context, t, app, rows.take(3).toList(), rows.skip(3).take(rank <= 6 ? 4 : 3).toList(), rank, pts);
+        return GqPage(children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Compete', style: F.serif(34, c: t.ink, ls: -0.8, h: 1)),
+              const SizedBox(height: 4),
+              Text(
+                'This week\'s leaderboard · resets every Monday${board != null && board.players > 0 ? ' · ${inr(board.players)} ${board.players == 1 ? 'player' : 'players'}' : ''}',
+                style: F.sans(13, c: t.muted),
+              ),
+            ]),
+          ),
+          body,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
+            child: Row(children: [
+              Expanded(child: SecondaryBtn('⚔ 1v1 Duel', onTap: () => Navigator.of(context).pushNamed('/duel'))),
+              const SizedBox(width: 10),
+              Expanded(child: SecondaryBtn('▤ Exam hub', onTap: () => Navigator.of(context).pushNamed('/exams'))),
+            ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+            child: Text('Earn 10 points per correct answer, +50 for any quiz scored 80%+. Practice to climb.',
+                style: F.sans(12, c: t.muted, h: 1.4)),
+          ),
+        ]);
       },
     );
   }
 
-  Widget _board(BuildContext context, Tk t, AppState app, List<(LbRow, bool)> top, List<(LbRow, bool)> rest, int rank, int pts, {bool liveBoard = false}) {
-    final meShown = [...top, ...rest].any((r) => r.$2);
-
-    return GqPage(children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Compete', style: F.serif(34, c: t.ink, ls: -0.8, h: 1)),
-          const SizedBox(height: 4),
-          Text('${liveBoard ? 'Live' : 'Weekly'} leaderboard · Top 3 win 5,000 coins each · Closes Sun 21:00', style: F.sans(13, c: t.muted)),
-        ]),
-      ),
-      // Podium
-      Container(
+  Widget _note(Tk t, String title, String sub) => Container(
         margin: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-        clipBehavior: Clip.antiAlias,
-        decoration: BoxDecoration(color: t.ink, borderRadius: BorderRadius.circular(20)),
-        child: Stack(children: [
-          const Positioned.fill(child: DotGrid(gap: 12, opacity: 0.05)),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 24, 16, 16),
-            child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              for (final (i, slot) in const [(1, 0), (0, 1), (2, 2)])
-                Expanded(child: _Podium(row: top[i].$1, me: top[i].$2, rank: i + 1, slot: slot)),
-            ]),
-          ),
+        padding: const EdgeInsets.all(20),
+        decoration: cardDeco(t),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title, style: F.serif(20, c: t.ink)),
+          const SizedBox(height: 6),
+          Text(sub, style: F.sans(13, c: t.muted, h: 1.5)),
         ]),
-      ),
-      // Table
+      );
+
+  Widget _board(BuildContext context, Tk t, WeeklyBoard board) {
+    final rows = board.top.map((r) => (r, r.name == 'You')).toList();
+    final podium = rows.length >= 3;
+    final top = podium ? rows.take(3).toList() : <(LbRow, bool)>[];
+    final rest = rows.skip(podium ? 3 : 0).take(20).toList();
+    final meShown = [...top, ...rest].any((r) => r.$2);
+    final restStart = podium ? 4 : 1;
+
+    return Column(children: [
+      if (podium)
+        Container(
+          margin: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(color: t.ink, borderRadius: BorderRadius.circular(20)),
+          child: Stack(children: [
+            const Positioned.fill(child: DotGrid(gap: 12, opacity: 0.05)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 24, 16, 16),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                for (final (i, slot) in const [(1, 0), (0, 1), (2, 2)])
+                  Expanded(child: _Podium(row: top[i].$1, me: top[i].$2, rank: i + 1, slot: slot)),
+              ]),
+            ),
+          ]),
+        ),
       Padding(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
         child: Column(children: [
@@ -76,33 +108,24 @@ class LeaderboardScreen extends StatelessWidget {
               child: const Row(children: [
                 SizedBox(width: 44, child: Text('#')),
                 Expanded(child: Text('ASPIRANT')),
-                SizedBox(width: 60, child: Text('SCORE', textAlign: TextAlign.right)),
-                SizedBox(width: 44, child: Text('Δ', textAlign: TextAlign.right)),
+                SizedBox(width: 60, child: Text('POINTS', textAlign: TextAlign.right)),
               ]),
             ),
           ),
-          for (var i = 0; i < rest.length; i++) _row(t, rest[i].$1, 4 + i, rest[i].$2),
-          if (!meShown) _row(t, LbRow('You', app.name, pts, pts > 0 ? 'Live' : null), rank, true),
+          for (var i = 0; i < rest.length; i++) _row(t, rest[i].$1, restStart + i, rest[i].$2),
+          if (!meShown)
+            board.myRank == null
+                ? Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Text('You haven\'t scored this week yet — play a quiz to get on the board.', style: F.sans(12, c: t.muted)),
+                  )
+                : _row(t, LbRow('You', '', board.myPoints), board.myRank!, true),
         ]),
-      ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
-        child: Row(children: [
-          Expanded(child: SecondaryBtn('⚔ 1v1 Duel', onTap: () => Navigator.of(context).pushNamed('/duel'))),
-          const SizedBox(width: 10),
-          Expanded(child: SecondaryBtn('▤ Exam hub', onTap: () => Navigator.of(context).pushNamed('/exams'))),
-        ]),
-      ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-        child: Text('Earn 10 points per correct answer, +50 for any quiz scored 80%+. Practice to climb.',
-            style: F.sans(12, c: t.muted, h: 1.4)),
       ),
     ]);
   }
 
   Widget _row(Tk t, LbRow r, int rank, bool me) {
-    final good = r.delta != null && (r.delta!.startsWith('+') || r.delta!.startsWith('↑') || r.delta == 'Live');
     return Container(
       margin: EdgeInsets.only(top: me ? 8 : 0),
       padding: const EdgeInsets.all(12),
@@ -116,15 +139,9 @@ class LeaderboardScreen extends StatelessWidget {
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(r.name, style: F.sans(14, w: FontWeight.w600, c: me ? Colors.white : t.ink)),
-            Text(r.city, style: F.sans(11, c: withA(me ? Colors.white : t.ink, 0.7))),
           ]),
         ),
-        SizedBox(width: 60, child: Text('${r.score}', textAlign: TextAlign.right, style: F.mono(14, c: me ? Colors.white : t.ink))),
-        SizedBox(
-          width: 44,
-          child: Text(r.delta ?? '—', textAlign: TextAlign.right,
-              style: F.sans(11, w: FontWeight.w600, c: me ? Colors.white : r.delta == null ? Colors.transparent : good ? t.ok : t.bad)),
-        ),
+        SizedBox(width: 60, child: Text(inr(r.score), textAlign: TextAlign.right, style: F.mono(14, c: me ? Colors.white : t.ink))),
       ]),
     );
   }
@@ -154,7 +171,6 @@ class _Podium extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: F.sans(12, w: FontWeight.w600, c: t.paper)),
-        Text(row.city, maxLines: 1, style: F.sans(10, c: withA(t.paper, 0.6))),
         const SizedBox(height: 6),
         Container(
           height: heights[slot],

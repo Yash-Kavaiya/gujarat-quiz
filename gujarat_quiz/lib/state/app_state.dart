@@ -104,7 +104,7 @@ class AppState extends ChangeNotifier {
 
   // Profile
   bool onboarded = false;
-  String name = 'Aakash P.';
+  String name = '';
   String goal = 'gpsc';
   String themeName = 'saffron';
 
@@ -288,6 +288,46 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ─── Accounts ────────────────────────────────────────────────
+  /// After signing in to an existing account: loads that account's progress from the
+  /// cloud. Returns true if it had finished onboarding (go straight to the app).
+  Future<bool> afterSignIn() async {
+    if (await restoreFromCloud()) {
+      await ensureServerWallet();
+      if (server) await Backend.I.loadConfig();
+      applyServerWallet();
+      return true;
+    }
+    // Account exists but never finished onboarding: start clean, keep its name.
+    final keepTheme = themeName;
+    await resetAll();
+    themeName = keepTheme;
+    name = Backend.I.user?.displayName ?? '';
+    notifyListeners();
+    return false;
+  }
+
+  /// After creating an account on this device. Progress made before (as a guest) is kept.
+  void afterSignUp(String displayName) {
+    if (displayName.trim().isNotEmpty) name = displayName.trim();
+    _commit();
+  }
+
+  /// Saves progress, signs out and clears this device, so the next person starts fresh.
+  Future<void> signOut() async {
+    _save();
+    await Backend.I.signOut();
+    final keepTheme = themeName;
+    await resetAll();
+    themeName = keepTheme;
+    notifyListeners();
+  }
+
+  Future<void> deleteAccount(String password) async {
+    await Backend.I.deleteAccount(password);
+    await resetAll();
+  }
+
   // ─── Coins ───────────────────────────────────────────────────
   bool canAfford(int n) => coins >= n;
 
@@ -363,6 +403,7 @@ class AppState extends ChangeNotifier {
     onboarded = true;
     goal = goalId;
     if (displayName != null && displayName.trim().isNotEmpty) name = displayName.trim();
+    Backend.I.updateDisplayName(name);
     coins = 0;
     txns = [];
     if (server) {
@@ -388,6 +429,7 @@ class AppState extends ChangeNotifier {
   void setName(String n) {
     if (n.trim().isEmpty) return;
     name = n.trim();
+    Backend.I.updateDisplayName(name);
     if (server) Backend.I.call('updateProfile', {'name': name}).catchError((_) => <String, dynamic>{});
     _commit();
   }
@@ -564,27 +606,6 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  void settleDuel({required bool won, required bool draw, required String opponent}) {
-    if (server) {
-      // Practice duels against the computer are free in server mode; only record the result.
-      if (won) duelWins++;
-      if (!won && !draw) duelLosses++;
-      _commit();
-      return;
-    }
-    if (draw) {
-      earn(Econ.duelStake, 'Duel draw · refund');
-    } else if (won) {
-      duelWins++;
-      elo += 16;
-      earn(Econ.duelStake * 2, '1v1 Duel won · $opponent');
-    } else {
-      duelLosses++;
-      elo -= 14;
-      _commit();
-    }
-  }
-
   // ─── Mistakes (spaced repetition) ────────────────────────────
   List<MistakeCard> get dueMistakes {
     final now = clock();
@@ -707,15 +728,10 @@ class AppState extends ChangeNotifier {
   int get weeklyPoints {
     final now = clock();
     final weekStart = _dateOnly(now).subtract(Duration(days: now.weekday - 1));
-    return history.where((r) => !r.at.isBefore(weekStart)).fold(0, (a, r) => a + r.correct * 10 + (r.score >= 80 ? 50 : 0));
+    // Practice duels against the computer don't count.
+    return history
+        .where((r) => !r.at.isBefore(weekStart) && r.kind != 'duel')
+        .fold(0, (a, r) => a + r.correct * 10 + (r.score >= 80 ? 50 : 0));
   }
 
-  /// Estimated weekly rank among ~2,400 aspirants (demo distribution).
-  int get weeklyRank {
-    final p = weeklyPoints;
-    if (p >= 4820) return 1;
-    // Exponential-ish distribution between 0 and the top score.
-    final frac = 1 - (p / 4820);
-    return (1 + 2400 * frac * frac).round().clamp(1, 2400);
-  }
 }

@@ -108,8 +108,8 @@ async function pickMockIds(): Promise<string[]> {
 
 async function pickPaperIds(key: string): Promise<string[]> {
   const snap = await db.collection('questions').where('active', '==', true).where('paper', '==', key).select().limit(200).get();
-  if (snap.size > 0) return snap.docs.map((d) => d.id);
-  return pickQuestionIds([], 10);
+  // Only the paper's own questions — never substitute a random set.
+  return snap.docs.map((d) => d.id);
 }
 
 // ─── Wallet lifecycle ────────────────────────────────────────────

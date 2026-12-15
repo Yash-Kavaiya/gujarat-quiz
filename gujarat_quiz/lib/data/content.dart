@@ -1,7 +1,7 @@
 import 'dart:ui' show Color;
 
-// Static content: capsules, exams, shop catalogue, leaderboard seed, friends.
-// In production these come from a backend; see README "Going to production".
+// Content: study capsules (built-in, editable by admins), exams and past papers
+// (admin-managed in Firestore only), shop catalogue, leaderboard row type.
 
 class Capsule {
   final String id, topic, title, gu, tldr, catId;
@@ -82,20 +82,17 @@ class Exam {
           (m['posts'] as num?)?.toInt() ?? 0, '${m['status'] ?? ''}');
 }
 
-/// Replaces built-in content with admin-managed content (only for collections that have docs).
+/// Applies admin-managed content. Capsules fall back to the built-in set when the
+/// collection is empty; exams and papers are always exactly what's in Firestore.
 void applyRemoteContent({List<Capsule>? caps, List<Exam>? ex, List<Paper>? pp}) {
   if (caps != null && caps.isNotEmpty) capsules..clear()..addAll(caps);
-  if (ex != null && ex.isNotEmpty) exams..clear()..addAll(ex);
-  if (pp != null && pp.isNotEmpty) papers..clear()..addAll(pp);
+  if (ex != null) exams..clear()..addAll(ex);
+  if (pp != null) papers..clear()..addAll(pp);
 }
 
-/// Built-in exam calendar; replaced by the admin-managed `exams` collection when it has any docs.
-final exams = <Exam>[
-  Exam('gpsc', 'GPSC Class 1 & 2 Prelims', DateTime(2027, 2, 8), 412, 'Admit card soon'),
-  Exam('gsssb', 'GSSSB CCE Group A', DateTime(2027, 3, 14), 4300, 'Applications open'),
-  Exam('psi', 'PSI / LRD Written', DateTime(2027, 4, 25), 1382, 'Notified'),
-  const Exam('talati', 'Talati cum Mantri', null, 3014, 'Expected'),
-];
+/// Exam calendar. Filled only from the admin-managed `exams` collection, so every date
+/// shown is one an admin entered.
+final exams = <Exam>[];
 
 class Paper {
   final String year, title;
@@ -110,18 +107,8 @@ class Paper {
       Paper('${m['year']}', '${m['title']}', (m['qs'] as num?)?.toInt() ?? 100, free: m['free'] == true);
 }
 
-/// Built-in previous-year papers; replaced by the admin-managed `papers` collection when it has any docs.
-final papers = <Paper>[
-  const Paper('2025', 'GPSC Prelims GS-1', 100, free: true),
-  const Paper('2025', 'GPSC Prelims GS-2', 150),
-  const Paper('2025', 'GSSSB CCE Prelims', 200),
-  const Paper('2024', 'GPSC Prelims GS-1', 100, free: true),
-  const Paper('2024', 'Talati Mantri', 150),
-  const Paper('2024', 'PSI Prelims', 200),
-  const Paper('2023', 'Bin Sachivalay Clerk', 100, free: true),
-  const Paper('2023', 'GPSC Mains GS-3', 150),
-  const Paper('2023', 'LRD Constable', 200),
-];
+/// Previous-year papers. Filled only from the admin-managed `papers` collection.
+final papers = <Paper>[];
 
 List<String> get paperYears => (papers.map((p) => p.year).toSet().toList()..sort()).reversed.toList();
 
@@ -135,25 +122,10 @@ class CoinPack {
 
 const coinPacks = [
   CoinPack('p1', 500, 49, 0.59),
-  CoinPack('p2', 1200, 99, 1.19, badge: 'Popular', bonus: '+20%'),
+  CoinPack('p2', 1200, 99, 1.19, bonus: '+20%'),
   CoinPack('p3', 3000, 199, 2.39, bonus: '+50%'),
   CoinPack('p4', 8000, 449, 5.39, badge: 'Best value', bonus: '+78%'),
   CoinPack('p5', 20000, 999, 11.99, bonus: '×2'),
-];
-
-class Friend {
-  final String name, initials, city;
-  final bool online;
-  final int elo;
-  const Friend(this.name, this.initials, this.online, this.city, this.elo);
-}
-
-const friends = [
-  Friend('Darshan', 'DR', true, 'Surat', 1380),
-  Friend('Mira', 'MR', true, 'Bhavnagar', 1450),
-  Friend('Priyank', 'PR', false, 'Surat', 1510),
-  Friend('Yash', 'YT', true, 'Gandhinagar', 1290),
-  Friend('Kaushal', 'KM', false, 'Ahmedabad', 1400),
 ];
 
 class LbRow {
@@ -162,13 +134,3 @@ class LbRow {
   final String? delta;
   const LbRow(this.name, this.city, this.score, [this.delta]);
 }
-
-/// Seed leaderboard (demo opponents). Your weekly points are slotted in at runtime.
-const leaderboardSeed = [
-  LbRow('Priyank V.', 'Surat', 4820, '+12'),
-  LbRow('Kaushal M.', 'Ahmedabad', 4790, '+5'),
-  LbRow('Dhruvi P.', 'Rajkot', 4715, '−1'),
-  LbRow('Harsh S.', 'Vadodara', 4602, '+2'),
-  LbRow('Mira J.', 'Bhavnagar', 4588),
-  LbRow('Yash T.', 'Gandhinagar', 4570),
-];

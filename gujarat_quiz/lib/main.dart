@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import 'screens/admin/admin.dart';
 import 'screens/analytics.dart';
+import 'screens/auth.dart';
 import 'screens/duel.dart';
 import 'screens/exam_hub.dart';
 import 'screens/mistakes.dart';
@@ -68,7 +69,15 @@ class GujaratQuizApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
+    final be = context.watch<Backend>();
     final t = app.t;
+    // An account is required whenever the server is reachable. Players who started as
+    // guests on an older build are asked to create one (their progress is kept).
+    final Widget home = be.ready && !be.hasAccount && app.onboarded
+        ? const AuthScreen(gate: true)
+        : app.onboarded
+            ? const Shell()
+            : const OnboardingScreen();
     SystemChrome.setSystemUIOverlayStyle(t.dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark);
     return MaterialApp(
       title: 'Gujarat Quiz',
@@ -86,7 +95,7 @@ class GujaratQuizApp extends StatelessWidget {
       ),
       navigatorKey: navKey,
       routes: routes,
-      home: app.onboarded ? const Shell() : const OnboardingScreen(),
+      home: home,
     );
   }
 }

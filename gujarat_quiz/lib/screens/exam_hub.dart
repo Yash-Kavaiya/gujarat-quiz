@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../data/content.dart';
 import '../data/questions.dart';
+import '../services/backend.dart';
 import '../state/app_state.dart';
 import '../theme/tokens.dart';
 import '../widgets/coin.dart';
@@ -24,17 +25,20 @@ class ExamHubScreen extends StatefulWidget {
 }
 
 class _ExamHubScreenState extends State<ExamHubScreen> {
-  String year = paperYears.first;
+  String? year;
 
   @override
   Widget build(BuildContext context) {
     final t = context.t;
     final app = context.watch<AppState>();
+    context.watch<Backend>(); // rebuild when admin-managed exams/papers load
     final upcoming = exams.where((e) => e.date == null || daysUntil(e.date)! >= 0).toList();
     final tracked = upcoming.where((e) => app.trackedExams.contains(e.id) && e.date != null).toList()
       ..sort((a, b) => a.date!.compareTo(b.date!));
-    final next = tracked.isNotEmpty ? tracked.first : upcoming.firstWhere((e) => e.date != null, orElse: () => upcoming.first);
-    final nd = daysUntil(next.date);
+    final Exam? next = tracked.isNotEmpty ? tracked.first : upcoming.where((e) => e.date != null).firstOrNull ?? upcoming.firstOrNull;
+    final nd = next == null ? null : daysUntil(next.date);
+    final years = paperYears;
+    final selYear = years.contains(year) ? year! : years.firstOrNull;
 
     return GqPage(back: true, children: [
       Padding(
@@ -59,7 +63,7 @@ class _ExamHubScreenState extends State<ExamHubScreen> {
           ),
         ]),
       ),
-      Container(
+      if (next != null) Container(
         margin: const EdgeInsets.fromLTRB(20, 18, 20, 0),
         padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(color: t.dark ? t.card : t.ink, borderRadius: BorderRadius.circular(22)),
@@ -90,6 +94,7 @@ class _ExamHubScreenState extends State<ExamHubScreen> {
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
         child: Column(children: [
+          if (upcoming.isEmpty) _empty(t, 'No exam dates announced yet. Dates appear here once they\'re officially notified.'),
           for (final e in upcoming)
             Container(
               margin: const EdgeInsets.only(bottom: 8),
@@ -128,21 +133,23 @@ class _ExamHubScreenState extends State<ExamHubScreen> {
       Padding(
         padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
         child: Row(children: [
-          for (final y in paperYears) Padding(padding: const EdgeInsets.only(right: 6), child: ChoicePill(y, y == year, () => setState(() => year = y), fs: 12)),
+          for (final y in years) Padding(padding: const EdgeInsets.only(right: 6), child: ChoicePill(y, y == selYear, () => setState(() => year = y), fs: 12)),
         ]),
       ),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
         child: Column(children: [
-          for (final paper in papers.where((x) => x.year == year))
+          if (papers.isEmpty) _empty(t, 'No previous-year papers uploaded yet.'),
+          for (final paper in papers.where((x) => x.year == selYear))
             Builder(builder: (_) {
               final key = paper.key;
               final free = paper.free;
               final owned = free || app.unlockedPapers.contains(key);
+              final ready = paperQuestions(key).length;
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Tap(
-                  onTap: () => _openPaper(context, app, key, owned, free),
+                  onTap: ready == 0 ? null : () => _openPaper(context, app, key, owned, free),
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                     decoration: cardDeco(t, r: 14),
@@ -151,17 +158,19 @@ class _ExamHubScreenState extends State<ExamHubScreen> {
                         width: 36, height: 44,
                         decoration: BoxDecoration(color: t.soft, borderRadius: BorderRadius.circular(6)),
                         alignment: Alignment.center,
-                        child: Text(year.length > 2 ? year.substring(year.length - 2) : year, style: F.mono(10, c: t.primaryDeep)),
+                        child: Text(paper.year.length > 2 ? paper.year.substring(paper.year.length - 2) : paper.year, style: F.mono(10, c: t.primaryDeep)),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           Text(paper.title, style: F.sans(13, w: FontWeight.w600, c: t.ink)),
                           const SizedBox(height: 2),
-                          Text('${paper.qs} Qs · with answer key & solutions', style: F.sans(11, c: t.muted)),
+                          Text(ready == 0 ? 'Questions not uploaded yet' : '$ready Qs · with answer key & solutions', style: F.sans(11, c: t.muted)),
                         ]),
                       ),
-                      if (free)
+                      if (ready == 0)
+                        Text('Soon', style: F.sans(12, w: FontWeight.w700, c: t.muted))
+                      else if (free)
                         Text('Free', style: F.sans(12, w: FontWeight.w700, c: t.ok))
                       else if (owned)
                         Text('Open ›', style: F.sans(12, w: FontWeight.w700, c: t.primaryDeep))
@@ -179,11 +188,18 @@ class _ExamHubScreenState extends State<ExamHubScreen> {
       ),
       Padding(
         padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
-        child: Text('Exam dates and post counts are indicative — always confirm on the official GPSC / GSSSB / GPSSB notification.',
+        child: Text('Always confirm exam dates and post counts on the official GPSC / GSSSB / GPSSB notification.',
             style: F.sans(11, c: t.muted, h: 1.4)),
       ),
     ]);
   }
+
+  Widget _empty(Tk t, String text) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(16),
+        decoration: cardDeco(t, r: 14),
+        child: Text(text, style: F.sans(13, c: t.muted, h: 1.5)),
+      );
 
   Future<void> _openPaper(BuildContext context, AppState app, String key, bool owned, bool free) async {
     if (!owned) {
@@ -197,6 +213,10 @@ class _ExamHubScreenState extends State<ExamHubScreen> {
       return;
     }
     final qs = await resolveQuestions(r.questionIds) ?? paperQuestions(key);
+    if (qs.isEmpty) {
+      if (context.mounted) context.toast('This paper\'s questions haven\'t been uploaded yet.');
+      return;
+    }
     if (!context.mounted) return;
     Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => QuizScreen(catId: 'gpsc', kind: 'pyq', label: key, questions: qs, secsPerQ: 45, sessionId: r.sessionId),

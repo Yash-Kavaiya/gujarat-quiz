@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -9,29 +10,22 @@ import '../widgets/coin.dart';
 import '../widgets/common.dart';
 import 'shell.dart';
 
-/// Coin store. Purchases are simulated (see README → "Payments").
+/// Coin store. Every purchase goes through Google Play / the App Store; nothing is
+/// granted without a real, store-verified payment.
 class CoinShopScreen extends StatelessWidget {
   const CoinShopScreen({super.key});
 
-  /// Real store purchase when the product is set up in Play / App Store; otherwise a demo
-  /// purchase (offline mode only — the server never credits unverified purchases).
   Future<void> _buy(BuildContext context, String productId, String what, String price) async {
     final store = PurchaseService.I;
     if (store.canBuy(productId)) {
       if (!await store.buy(productId) && context.mounted) context.toast('Couldn\'t start the purchase');
       return;
     }
-    final app = context.read<AppState>();
-    if (app.server) {
-      context.toast('Purchases are available in the Android / iOS app.');
-      return;
-    }
-    final ok = await confirmDialog(context,
-        title: 'Buy $what?', body: '$price · Demo purchase: store billing isn\'t set up in this build, so no money is charged.', ok: 'Get it');
-    if (ok && context.mounted) {
-      app.grantProduct(productId);
-      context.toast('$what added');
-    }
+    context.toast(kIsWeb
+        ? 'Purchases are available in the Android and iOS apps.'
+        : store.available
+            ? '$what isn\'t on sale in the store yet.'
+            : 'The store isn\'t available on this device right now.');
   }
 
   @override
@@ -42,29 +36,6 @@ class CoinShopScreen extends StatelessWidget {
       const Padding(
         padding: EdgeInsets.fromLTRB(20, 4, 20, 0),
         child: Headline(eyebrow: 'Coin store', line1: 'Top up &', accent: 'play more.', size: 32),
-      ),
-      // Hero
-      Container(
-        margin: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-        height: 130,
-        clipBehavior: Clip.antiAlias,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(22),
-          gradient: LinearGradient(colors: [t.primary, t.primaryDeep], begin: Alignment.topLeft, end: Alignment.bottomRight),
-        ),
-        child: Stack(children: [
-          const Positioned(right: -30, top: -10, child: Floating(period: Duration(seconds: 3), child: Coin(size: 130, glow: true))),
-          Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('LIMITED · TODAY', style: F.sans(10, w: FontWeight.w700, c: withA(Colors.white, 0.85), ls: 2)),
-              const SizedBox(height: 8),
-              Text('+50% bonus', style: F.serif(36, w: FontWeight.w600, c: Colors.white, ls: -1.2, h: 1)),
-              const SizedBox(height: 6),
-              Text('on every coin pack today', style: F.sans(13, c: withA(Colors.white, 0.9))),
-            ]),
-          ),
-        ]),
       ),
       const SectionTitle('Coin packs'),
       Padding(
@@ -102,7 +73,7 @@ class CoinShopScreen extends StatelessWidget {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                         decoration: BoxDecoration(color: t.ink, borderRadius: BorderRadius.circular(999)),
-                        child: Text('₹${p.inr}', style: F.mono(13, c: t.paper)),
+                        child: Text(PurchaseService.I.priceOf(Products.coins[p.coins]!) ?? '₹${p.inr}', style: F.mono(13, c: t.paper)),
                       ),
                     ]),
                   ),
@@ -125,13 +96,13 @@ class CoinShopScreen extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 20),
         child: Column(children: [
           _Pass(
-            title: 'Aspirant Pro', sub: 'Ad-free · unlimited mocks · all 25 categories', price: '₹199 / mo', tag: 'Try free for 7d',
+            title: 'Aspirant Pro', sub: 'Unlimited free mock tests', price: PurchaseService.I.priceOf(Products.proMonthly) ?? '₹199 / mo', tag: 'Monthly',
             dark: false, active: app.pro,
             onTap: () => _buy(context, Products.proMonthly, 'Aspirant Pro', PurchaseService.I.priceOf(Products.proMonthly) ?? '₹199 / mo'),
           ),
           const SizedBox(height: 8),
           _Pass(
-            title: 'Pro Lifetime', sub: 'One payment. Forever access.', price: '₹2,499', tag: '−40% launch offer',
+            title: 'Pro Lifetime', sub: 'Unlimited free mock tests. One payment, no renewal.', price: PurchaseService.I.priceOf(Products.proLifetime) ?? '₹2,499', tag: 'One-time',
             dark: true, active: app.pro,
             onTap: () => _buy(context, Products.proLifetime, 'Pro Lifetime', PurchaseService.I.priceOf(Products.proLifetime) ?? '₹2,499'),
           ),
@@ -141,7 +112,7 @@ class CoinShopScreen extends StatelessWidget {
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          for (final (i, b) in const [('💡', '5 Hints', '50/50 eliminate', 49, 5), ('💡', '15 Hints', 'Save ₹26', 119, 15), ('❄', 'Streak Freeze', 'Protect 1 day of streak', 79, 0)].indexed) ...[
+          for (final (i, b) in const [('💡', '5 Hints', '50/50 eliminate', 49, 5), ('💡', '15 Hints', 'Cheaper than 3 × 5 Hints', 119, 15), ('❄', 'Streak Freeze', 'Protect 1 day of streak', 79, 0)].indexed) ...[
             Expanded(
               child: Tap(
                 onTap: () {
@@ -163,7 +134,7 @@ class CoinShopScreen extends StatelessWidget {
                     const SizedBox(height: 2),
                     SizedBox(height: 26, child: Text(b.$3, style: F.sans(10, c: t.muted, h: 1.3))),
                     const SizedBox(height: 8),
-                    Text('₹${b.$4}', style: F.mono(13, c: t.primaryDeep)),
+                    Text(PurchaseService.I.priceOf(b.$5 == 5 ? Products.hints5 : b.$5 == 15 ? Products.hints15 : Products.freeze) ?? '₹${b.$4}', style: F.mono(13, c: t.primaryDeep)),
                   ]),
                 ),
               ),

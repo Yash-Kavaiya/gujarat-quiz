@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../data/categories.dart';
+import '../data/questions.dart';
 import '../theme/tokens.dart';
 import '../widgets/common.dart';
 import 'quiz.dart';
@@ -27,7 +28,7 @@ class _BrowseScreenState extends State<BrowseScreen> {
       final q = query.toLowerCase();
       list = list.where((c) => c.name.toLowerCase().contains(q) || c.short.toLowerCase().contains(q) || c.gu.contains(query)).toList();
     }
-    final totalQs = categories.fold<int>(0, (a, c) => a + c.count);
+    final totalQs = totalQuestionCount;
 
     return GqPage(children: [
       Padding(

@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gujarat_quiz/data/categories.dart';
+import 'package:gujarat_quiz/data/content.dart';
 import 'package:gujarat_quiz/data/questions.dart';
 import 'package:gujarat_quiz/state/app_state.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -133,5 +135,40 @@ void main() {
       expect(q.answer, inInclusiveRange(0, q.opts.length - 1));
       expect(topicLabels.containsKey(q.topic), isTrue);
     }
+  });
+
+  test('weekly points count real quizzes, not practice vs the computer', () async {
+    final s = await fresh(day1);
+    final qs = questionBank.take(10).toList();
+    await s.finishQuiz(catId: 'hist', kind: 'practice', questions: qs, choices: answersFor(qs, 8), totalSecs: 100);
+    final afterQuiz = s.weeklyPoints;
+    expect(afterQuiz, 8 * 10 + 50);
+    await s.finishQuiz(catId: 'gpsc', kind: 'duel', questions: qs, choices: answersFor(qs, 10), totalSecs: 100);
+    expect(s.weeklyPoints, afterQuiz);
+  });
+
+  test('a past paper only ever contains its own questions', () {
+    expect(paperQuestions('2099 · Not uploaded'), isEmpty);
+  });
+
+  test('no made-up exams or papers ship with the app', () {
+    expect(exams, isEmpty);
+    expect(papers, isEmpty);
+  });
+
+  test('category question counts come from the real bank', () {
+    final total = totalQuestionCount;
+    expect(total, questionBank.map((q) => q.id).toSet().length);
+    for (final c in categories) {
+      expect(c.qCount, lessThanOrEqualTo(total));
+    }
+    expect(catById('pol').qCount, questionBank.where((q) => q.topic == 'polity').length);
+  });
+
+  test('a fresh profile has no placeholder name', () async {
+    SharedPreferences.setMockInitialValues({});
+    final s = AppState();
+    await s.load();
+    expect(s.name, isEmpty);
   });
 }

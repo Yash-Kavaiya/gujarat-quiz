@@ -343,7 +343,7 @@ class _ServerPanelState extends State<ServerPanel> {
         );
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       card('1 · Copy built-in data to Firestore',
-          'Run once after setup. Server grading needs every question in Firestore, and copying the content lets you edit the built-in exams, capsules and papers.', [
+          'Run once after setup. Server grading needs every question in Firestore, and copying the content lets you edit the built-in study capsules. Exams and past papers have no built-in data: add the real ones in their tabs.', [
         Wrap(spacing: 8, runSpacing: 8, children: [
           PrimaryBtn('Copy ${questionBank.length} built-in questions', compact: true, fontSize: 13, onTap: busy ? null : () => _run('Questions copied ✓', () async {
                 await Backend.I.seedBuiltInQuestions();
