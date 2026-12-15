@@ -1,8 +1,22 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+
+// Release signing: android/key.properties (local, git-ignored) or the
+// ANDROID_KEYSTORE_* env vars (CI). Without either, release builds fall
+// back to the debug key so `flutter run --release` still works.
+val keyProps = Properties().apply {
+    val f = rootProject.file("key.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val storeFilePath: String? = keyProps.getProperty("storeFile") ?: System.getenv("ANDROID_KEYSTORE_PATH")
+val storePass: String? = keyProps.getProperty("storePassword") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+val hasUploadKey = !storeFilePath.isNullOrEmpty() && !storePass.isNullOrEmpty()
 
 android {
     namespace = "com.gujaratquiz.gujarat_quiz"
@@ -28,17 +42,6 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
-
-    // Release signing: android/key.properties (local, git-ignored) or the
-    // ANDROID_KEYSTORE_* env vars (CI). Without either, release builds fall
-    // back to the debug key so `flutter run --release` still works.
-    val keyProps = java.util.Properties().apply {
-        val f = rootProject.file("key.properties")
-        if (f.exists()) f.inputStream().use { load(it) }
-    }
-    val storeFilePath = keyProps.getProperty("storeFile") ?: System.getenv("ANDROID_KEYSTORE_PATH")
-    val storePass = keyProps.getProperty("storePassword") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
-    val hasUploadKey = !storeFilePath.isNullOrEmpty() && !storePass.isNullOrEmpty()
 
     signingConfigs {
         if (hasUploadKey) {
