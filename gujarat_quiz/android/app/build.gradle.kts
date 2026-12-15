@@ -29,11 +29,31 @@ android {
         versionName = flutter.versionName
     }
 
+    // Release signing: android/key.properties (local, git-ignored) or the
+    // ANDROID_KEYSTORE_* env vars (CI). Without either, release builds fall
+    // back to the debug key so `flutter run --release` still works.
+    val keyProps = java.util.Properties().apply {
+        val f = rootProject.file("key.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    val storeFilePath = keyProps.getProperty("storeFile") ?: System.getenv("ANDROID_KEYSTORE_PATH")
+    val storePass = keyProps.getProperty("storePassword") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+    val hasUploadKey = !storeFilePath.isNullOrEmpty() && !storePass.isNullOrEmpty()
+
+    signingConfigs {
+        if (hasUploadKey) {
+            create("upload") {
+                storeFile = file(storeFilePath!!)
+                storePassword = storePass
+                keyAlias = keyProps.getProperty("keyAlias") ?: "upload"
+                keyPassword = keyProps.getProperty("keyPassword") ?: storePass
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (hasUploadKey) "upload" else "debug")
         }
     }
 }
