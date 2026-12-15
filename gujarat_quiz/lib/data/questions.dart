@@ -232,6 +232,21 @@ Question? qByIdOrNull(String id) {
 
 final _rng = Random();
 
+/// Real number of distinct questions available to a category right now
+/// (built-in + loaded from Firestore).
+extension CategoryQuestionCount on Category {
+  int get qCount {
+    final ids = <String>{};
+    for (final q in allQuestions) {
+      if (topics.isEmpty || topics.contains(q.topic)) ids.add(q.id);
+    }
+    return ids.length;
+  }
+}
+
+/// Total distinct questions in the bank.
+int get totalQuestionCount => allQuestions.map((q) => q.id).toSet().length;
+
 /// Pick `n` questions for a category (falls back to the full bank when the pool is small).
 List<Question> pickQuestions(Category cat, int n, {List<String>? topics}) {
   final ts = topics ?? cat.topics;
@@ -260,8 +275,9 @@ const sectionCap = 34;
   return (out, starts);
 }
 
-/// Questions tagged with a previous-year paper key (uploaded by admins), or a mixed set.
+/// Questions tagged with a previous-year paper key (uploaded by admins). Empty until
+/// an admin uploads that paper's questions.
 List<Question> paperQuestions(String key) {
-  final tagged = allQuestions.where((q) => q.paper == key).toList();
-  return tagged.isNotEmpty ? tagged : pickQuestions(categoriesById['gpsc']!, 10);
+  final seen = <String>{};
+  return allQuestions.where((q) => q.paper == key && seen.add(q.id)).toList();
 }

@@ -5,6 +5,7 @@ import '../services/backend.dart';
 import '../state/app_state.dart';
 import '../theme/tokens.dart';
 import '../widgets/common.dart';
+import 'auth.dart';
 import 'shell.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -91,7 +92,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         padding: const EdgeInsets.all(16),
         decoration: cardDeco(t),
         child: Text(
-          'Gujarat Quiz v1.1 · Progress is saved on this device${context.watch<Backend>().ready ? ' and synced to the cloud' : ''}. Purchases in this build are demo transactions — no money is charged.',
+          'Gujarat Quiz v1.1 · ${context.watch<Backend>().hasAccount ? 'Progress is saved to your account and synced across devices.' : 'Progress is saved on this device.'}',
           style: F.sans(13, c: t.muted, h: 1.5),
         ),
       ),
@@ -121,85 +122,117 @@ class _AccountCard extends StatefulWidget {
 }
 
 class _AccountCardState extends State<_AccountCard> {
-  final email = TextEditingController(), pass = TextEditingController();
   bool busy = false;
-  String? error;
 
-  @override
-  void dispose() {
-    email.dispose();
-    pass.dispose();
-    super.dispose();
-  }
-
-  Future<void> _run(Future<void> Function() f, String done) async {
-    setState(() {
-      busy = true;
-      error = null;
-    });
+  Future<void> _run(Future<void> Function() f, String? done) async {
+    setState(() => busy = true);
     try {
       await f();
-      if (mounted) context.toast(done);
+      if (mounted && done != null) context.toast(done);
     } catch (e) {
-      error = '$e'.replaceAll(RegExp(r'^\[.*?\]\s*'), '');
+      if (mounted) context.toast('$e');
     }
     if (mounted) setState(() => busy = false);
   }
 
-  Widget _field(Tk t, TextEditingController c, String hint, {bool obscure = false}) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        decoration: cardDeco(t, r: 14),
-        child: TextField(
-          controller: c, obscureText: obscure, style: F.sans(14, c: t.ink), cursorColor: t.primary,
-          keyboardType: obscure ? TextInputType.visiblePassword : TextInputType.emailAddress,
-          decoration: InputDecoration(border: InputBorder.none, hintText: hint, hintStyle: F.sans(14, c: t.muted)),
-        ),
-      );
+  Future<void> _signOut() async {
+    final ok = await confirmDialog(context,
+        title: 'Sign out?', body: 'Your progress is saved to your account. Sign in again on any phone to continue.', ok: 'Sign out');
+    if (!ok || !mounted) return;
+    final app = context.read<AppState>();
+    await _run(() async {
+      await app.signOut();
+      navKey.currentState?.popUntil((r) => r.isFirst);
+    }, 'Signed out');
+  }
+
+  Future<void> _delete() async {
+    final t = context.t;
+    final pass = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: t.card,
+        title: Text('Delete account?', style: F.serif(22, c: t.ink)),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('This permanently deletes your account, coins, streak and history. It can\'t be undone.\n\nEnter your password to confirm.',
+              style: F.sans(14, c: t.muted, h: 1.5)),
+          const SizedBox(height: 12),
+          TextField(
+            controller: pass, obscureText: true, autofocus: true, style: F.sans(15, c: t.ink),
+            decoration: const InputDecoration(labelText: 'Password', border: OutlineInputBorder()),
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancel', style: F.sans(14, c: t.muted))),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Delete forever', style: F.sans(14, w: FontWeight.w700, c: t.bad))),
+        ],
+      ),
+    );
+    final pw = pass.text;
+    pass.dispose();
+    if (ok != true || !mounted) return;
+    final app = context.read<AppState>();
+    await _run(() async {
+      await app.deleteAccount(pw);
+      navKey.currentState?.popUntil((r) => r.isFirst);
+    }, 'Account deleted');
+  }
 
   @override
   Widget build(BuildContext context) {
     final t = context.t;
     final be = context.watch<Backend>();
-    final app = context.read<AppState>();
+    final u = be.user;
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 20),
       padding: const EdgeInsets.all(16),
       decoration: cardDeco(t),
       child: !be.ready
-          ? Text('Cloud sync is off in this build (Firebase not configured). Progress stays on this device.', style: F.sans(13, c: t.muted, h: 1.5))
-          : be.hasAccount
-              ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('Signed in as ${be.user!.email}', style: F.sans(14, w: FontWeight.w600, c: t.ink)),
+          ? Text('Can\'t reach the server right now, so progress is only saved on this device. It syncs once you\'re back online.',
+              style: F.sans(13, c: t.muted, h: 1.5))
+          : !be.hasAccount
+              ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Text('You\'re not signed in', style: F.sans(14, w: FontWeight.w600, c: t.ink)),
                   const SizedBox(height: 4),
-                  Text('Progress syncs automatically and restores on any device.', style: F.sans(12, c: t.muted)),
+                  Text('Create an account to keep your coins and streak when you change phones.', style: F.sans(12, c: t.muted)),
                   const SizedBox(height: 12),
-                  SecondaryBtn('Sign out', onTap: busy ? null : () => _run(be.signOut, 'Signed out')),
+                  PrimaryBtn('Create account or sign in',
+                      onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AuthScreen()))),
                 ])
               : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  Text('Back up your progress', style: F.sans(14, w: FontWeight.w600, c: t.ink)),
-                  const SizedBox(height: 4),
-                  Text('Create an account to keep coins & streak when you change phones.', style: F.sans(12, c: t.muted)),
-                  const SizedBox(height: 12),
-                  _field(t, email, 'Email'),
-                  const SizedBox(height: 8),
-                  _field(t, pass, 'Password (6+ characters)', obscure: true),
-                  if (error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(error!, style: F.sans(12, c: t.bad))),
+                  Text('Signed in as', style: F.sans(12, c: t.muted)),
+                  const SizedBox(height: 2),
+                  Text(u!.email ?? '', style: F.sans(15, w: FontWeight.w600, c: t.ink)),
                   const SizedBox(height: 10),
                   Row(children: [
+                    Icon(be.emailVerified ? Icons.verified_outlined : Icons.error_outline, size: 16, color: be.emailVerified ? t.ok : t.bad),
+                    const SizedBox(width: 6),
                     Expanded(
-                      child: PrimaryBtn('Create account', onTap: busy ? null : () => _run(() async {
-                            await be.createAccount(email.text.trim(), pass.text);
-                            app.syncNow();
-                          }, 'Account created — progress backed up')),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: SecondaryBtn('Sign in', onTap: busy ? null : () => _run(() async {
-                            await be.signIn(email.text.trim(), pass.text);
-                            if (!await app.restoreFromCloud()) app.syncNow();
-                          }, 'Signed in — progress restored')),
+                      child: Text(be.emailVerified ? 'Email verified' : 'Email not verified yet',
+                          style: F.sans(13, w: FontWeight.w600, c: be.emailVerified ? t.ok : t.bad)),
                     ),
                   ]),
+                  if (!be.emailVerified) ...[
+                    const SizedBox(height: 6),
+                    Text('Open the link we emailed to ${u.email}, then tap "I\'ve verified".', style: F.sans(12, c: t.muted, h: 1.4)),
+                    const SizedBox(height: 8),
+                    Row(children: [
+                      Expanded(child: SecondaryBtn('Resend email',
+                          onTap: busy ? null : () => _run(be.resendVerification, 'Verification email sent'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: SecondaryBtn('I\'ve verified',
+                          onTap: busy ? null : () => _run(be.reloadUser, null))),
+                    ]),
+                  ],
+                  const SizedBox(height: 12),
+                  Text('Progress syncs automatically and restores when you sign in on another phone.', style: F.sans(12, c: t.muted, h: 1.4)),
+                  const SizedBox(height: 12),
+                  SecondaryBtn('Change password', onTap: busy ? null : () => _run(() => be.sendPasswordReset(u.email!), 'Password reset link sent to ${u.email}')),
+                  const SizedBox(height: 8),
+                  SecondaryBtn('Sign out', onTap: busy ? null : _signOut),
+                  const SizedBox(height: 8),
+                  SecondaryBtn('Delete account', fg: t.bad, onTap: busy ? null : _delete),
                 ]),
     );
   }

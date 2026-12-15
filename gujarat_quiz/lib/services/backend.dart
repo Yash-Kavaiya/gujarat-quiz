@@ -27,6 +27,8 @@ class Backend extends ChangeNotifier {
   Backend._();
   static final Backend I = Backend._();
 
+  static const useEmulators = bool.fromEnvironment('USE_EMULATORS');
+
   bool ready = false;
   String? initError;
   bool isAdmin = false;
@@ -49,6 +51,12 @@ class Backend extends ChangeNotifier {
   Future<void> init() async {
     try {
       await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+      if (useEmulators) {
+        // Local testing only: flutter run/build --dart-define=USE_EMULATORS=true
+        await _auth.useAuthEmulator('localhost', 9099);
+        _db.useFirestoreEmulator('localhost', 8080);
+        _fns.useFunctionsEmulator('localhost', 5001);
+      }
       ready = true;
     } catch (e) {
       initError = '$e';
@@ -256,31 +264,111 @@ class Backend extends ChangeNotifier {
   }
 
   // ─── Accounts ───────────────────────────────────────────────
-  /// Turns the current anonymous user into an email account (keeps uid + progress).
-  Future<void> createAccount(String email, String password) async {
-    final cred = EmailAuthProvider.credential(email: email, password: password);
-    final u = _auth.currentUser;
-    if (u != null && u.isAnonymous) {
-      await u.linkWithCredential(cred);
-    } else {
-      await _auth.createUserWithEmailAndPassword(email: email, password: password);
-    }
-    notifyListeners();
-  }
-
-  Future<void> signIn(String email, String password) async {
-    await _auth.signInWithEmailAndPassword(email: email, password: password);
+  /// Creates an email account. If this device is signed in anonymously, the anonymous
+  /// user is upgraded in place (same uid), so any progress made so far is kept.
+  /// Throws [AuthError] with a user-readable message.
+  Future<void> signUp({required String name, required String email, required String password}) async {
+    await _authCall(() async {
+      final cred = EmailAuthProvider.credential(email: email, password: password);
+      final u = _auth.currentUser;
+      final User created;
+      if (u != null && u.isAnonymous) {
+        created = (await u.linkWithCredential(cred)).user!;
+      } else {
+        created = (await _auth.createUserWithEmailAndPassword(email: email, password: password)).user!;
+      }
+      await created.updateDisplayName(name);
+      try {
+        await created.sendEmailVerification();
+      } catch (e) {
+        debugPrint('sendEmailVerification: $e');
+      }
+      await created.reload();
+    });
     await refreshAdmin();
     notifyListeners();
   }
 
+  Future<void> signIn(String email, String password) async {
+    await _authCall(() => _auth.signInWithEmailAndPassword(email: email, password: password));
+    await refreshAdmin();
+    await loadConfig();
+    _listenWallet();
+    notifyListeners();
+  }
+
+  Future<void> sendPasswordReset(String email) =>
+      _authCall(() => _auth.sendPasswordResetEmail(email: email));
+
+  Future<void> resendVerification() => _authCall(() => _auth.currentUser!.sendEmailVerification());
+
+  /// Re-reads the user from the server (e.g. after they click the verification link).
+  Future<void> reloadUser() async {
+    try {
+      await _auth.currentUser?.reload();
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  bool get emailVerified => user?.emailVerified ?? false;
+
+  Future<void> updateDisplayName(String name) async {
+    if (!ready) return;
+    try {
+      await _auth.currentUser?.updateDisplayName(name);
+    } catch (e) {
+      debugPrint('updateDisplayName: $e');
+    }
+  }
+
+  /// Signs out. Pending progress is saved first; the device then continues as a fresh
+  /// anonymous user (needed to read public content before the next sign-in).
   Future<void> signOut() async {
+    await flushSave();
+    _walletSub?.cancel();
+    _txnSub?.cancel();
+    wallet = null;
+    walletTxns = [];
     await _auth.signOut();
     isAdmin = false;
     try {
       await _auth.signInAnonymously();
     } catch (_) {}
     notifyListeners();
+  }
+
+  /// Permanently deletes the account and its synced progress. Needs the current
+  /// password (Firebase requires a recent sign-in to delete an account).
+  Future<void> deleteAccount(String password) async {
+    final u = _auth.currentUser;
+    if (u == null || u.isAnonymous || u.email == null) throw const AuthError('You are not signed in.');
+    await _authCall(() => u.reauthenticateWithCredential(EmailAuthProvider.credential(email: u.email!, password: password)));
+    _saveDebounce?.cancel();
+    _pendingSave = null;
+    try {
+      await _db.collection('users').doc(u.uid).delete();
+    } catch (e) {
+      debugPrint('delete user doc: $e');
+    }
+    await _authCall(u.delete);
+    _walletSub?.cancel();
+    _txnSub?.cancel();
+    wallet = null;
+    walletTxns = [];
+    isAdmin = false;
+    try {
+      await _auth.signInAnonymously();
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<T> _authCall<T>(Future<T> Function() f) async {
+    if (!ready) throw const AuthError('Can\'t reach the server. Check your internet connection.');
+    try {
+      return await f();
+    } on FirebaseAuthException catch (e) {
+      throw AuthError(authMessage(e.code, e.message));
+    }
   }
 
   Future<void> refreshAdmin() async {
@@ -374,13 +462,24 @@ class Backend extends ChangeNotifier {
 
   // ─── User progress sync ─────────────────────────────────────
   Timer? _saveDebounce;
+  Future<void> Function()? _pendingSave;
+
+  /// Writes any debounced save right away (before sign-out).
+  Future<void> flushSave() async {
+    _saveDebounce?.cancel();
+    final p = _pendingSave;
+    _pendingSave = null;
+    if (p != null) await p();
+  }
 
   void saveUserState(Map<String, dynamic> state, {required String name, required int weeklyPoints, required String weekId}) {
     if (!ready || user == null) return;
     _saveDebounce?.cancel();
-    _saveDebounce = Timer(const Duration(seconds: 2), () async {
+    final uidAtSave = user!.uid;
+    _pendingSave = () async {
       final uid = user?.uid;
-      if (uid == null) return;
+      // Never write one account's progress into another account.
+      if (uid == null || uid != uidAtSave) return;
       try {
         await _db.collection('users').doc(uid).set({
           'state': state,
@@ -397,7 +496,8 @@ class Backend extends ChangeNotifier {
       } catch (e) {
         debugPrint('sync failed: $e');
       }
-    });
+    };
+    _saveDebounce = Timer(const Duration(seconds: 2), () => flushSave());
   }
 
   Future<Map<String, dynamic>?> loadUserState() async {
@@ -413,19 +513,27 @@ class Backend extends ChangeNotifier {
   }
 
   // ─── Leaderboard ────────────────────────────────────────────
-  /// Top entries for the week, or null if offline / not configured.
-  Future<(List<LbRow>, int?)?> weeklyLeaderboard(String weekId, int myPoints) async {
+  /// This week's real leaderboard: top 50 entries plus the signed-in player's own
+  /// points and rank (null when they haven't scored this week). Null if offline.
+  Future<WeeklyBoard?> weeklyLeaderboard(String weekId) async {
     if (!ready || user == null) return null;
     try {
+      final uid = user!.uid;
       final col = _db.collection('leaderboard').doc(weekId).collection('entries');
       final top = await col.orderBy('points', descending: true).limit(50).get();
-      final rows = top.docs.map((d) => LbRow(d.id == user!.uid ? 'You' : (d['name'] as String? ?? 'Aspirant'), '', (d['points'] as num).toInt())).toList();
+      final rows = [
+        for (final d in top.docs)
+          LbRow(d.id == uid ? 'You' : (d.data()['name'] as String? ?? 'Aspirant'), '', (d.data()['points'] as num? ?? 0).toInt()),
+      ];
+      final mine = await col.doc(uid).get();
+      final myPoints = (mine.data()?['points'] as num?)?.toInt() ?? 0;
       int? rank;
       if (myPoints > 0) {
         final above = await col.where('points', isGreaterThan: myPoints).count().get();
         rank = (above.count ?? 0) + 1;
       }
-      return (rows, rank);
+      final total = (await col.count().get()).count ?? rows.length;
+      return WeeklyBoard(rows, myPoints, rank, total);
     } catch (e) {
       debugPrint('leaderboard failed: $e');
       return null;
@@ -433,10 +541,39 @@ class Backend extends ChangeNotifier {
   }
 }
 
+class WeeklyBoard {
+  final List<LbRow> top;
+  final int myPoints, players;
+  final int? myRank;
+  const WeeklyBoard(this.top, this.myPoints, this.myRank, this.players);
+}
+
 String weekId(DateTime now) {
   final monday = DateTime(now.year, now.month, now.day).subtract(Duration(days: now.weekday - 1));
   return '${monday.year}-${monday.month.toString().padLeft(2, '0')}-${monday.day.toString().padLeft(2, '0')}';
 }
+
+class AuthError implements Exception {
+  final String message;
+  const AuthError(this.message);
+  @override
+  String toString() => message;
+}
+
+/// Firebase Auth error codes → messages a player can act on.
+String authMessage(String code, [String? fallback]) => switch (code) {
+      'invalid-email' => 'That email address doesn\'t look right.',
+      'email-already-in-use' || 'credential-already-in-use' => 'An account already exists with this email. Sign in instead.',
+      'weak-password' => 'Choose a stronger password (at least 6 characters).',
+      'user-not-found' || 'wrong-password' || 'invalid-credential' || 'invalid-login-credentials' => 'Email or password is incorrect.',
+      'user-disabled' => 'This account has been disabled.',
+      'too-many-requests' => 'Too many attempts. Wait a few minutes and try again.',
+      'network-request-failed' => 'No internet connection. Check it and try again.',
+      'requires-recent-login' => 'For security, sign out and sign in again, then retry.',
+      'operation-not-allowed' => 'Email sign-in isn\'t enabled on the server.',
+      'missing-email' => 'Enter your email address.',
+      _ => fallback ?? 'Something went wrong ($code). Please try again.',
+    };
 
 class ServerError implements Exception {
   final String message;

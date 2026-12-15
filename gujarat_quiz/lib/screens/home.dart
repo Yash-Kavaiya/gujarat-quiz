@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../data/categories.dart';
+import '../data/questions.dart';
+import '../services/backend.dart';
 import '../state/app_state.dart';
 import '../theme/tokens.dart';
 import '../widgets/coin.dart';
@@ -27,7 +29,7 @@ class HomeScreen extends StatelessWidget {
       ...recentIds.map(catById),
       ...categories.sublist(4, 8).where((c) => !recentIds.contains(c.id)),
     ].take(4).toList();
-    final rank = app.weeklyRank;
+    final be = context.watch<Backend>();
 
     return GqPage(children: [
       // Daily challenge hero
@@ -84,7 +86,16 @@ class HomeScreen extends StatelessWidget {
           Expanded(child: _StatTile(app.quizzesTaken == 0 ? '—' : '${app.accuracy}%', 'Accuracy',
               app.accuracyTrend > 0 ? '+${app.accuracyTrend}' : null)),
           const SizedBox(width: 10),
-          Expanded(child: _StatTile(app.weeklyPoints == 0 ? '—' : '#$rank', 'Rank', null)),
+          Expanded(
+            child: FutureBuilder<WeeklyBoard?>(
+              key: ValueKey('${app.weeklyPoints}-${be.user?.uid}'),
+              future: be.weeklyLeaderboard(weekId(now)),
+              builder: (_, snap) {
+                final r = snap.data?.myRank;
+                return _StatTile(r == null ? '—' : '#${inr(r)}', 'Weekly rank', null);
+              },
+            ),
+          ),
           const SizedBox(width: 10),
           Expanded(child: _StatTile('${app.quizzesTaken}', 'Quizzes', null)),
         ]),
@@ -241,7 +252,7 @@ class _FeatureCard extends StatelessWidget {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                   decoration: BoxDecoration(color: t.primary, borderRadius: BorderRadius.circular(4)),
-                  child: Text('HOT', style: F.sans(9, w: FontWeight.w700, c: Colors.white, ls: 1)),
+                  child: Text('FEATURED', style: F.sans(9, w: FontWeight.w700, c: Colors.white, ls: 1)),
                 ),
               ),
             Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -254,7 +265,7 @@ class _FeatureCard extends StatelessWidget {
               const Spacer(),
               Text(cat.name, maxLines: 2, style: F.sans(14, w: FontWeight.w600, c: t.ink, h: 1.2)),
               const SizedBox(height: 4),
-              Text('${inr(cat.count)} Qs · ${cat.diff}', style: F.sans(11, c: t.muted)),
+              Text('${inr(cat.qCount)} Qs · ${cat.diff}', style: F.sans(11, c: t.muted)),
               const SizedBox(height: 10),
               CoinCost(cat.cost),
             ]),

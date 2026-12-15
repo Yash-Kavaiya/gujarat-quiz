@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../data/categories.dart';
+import '../data/questions.dart';
 import '../state/app_state.dart';
 import '../theme/tokens.dart';
 import 'coin.dart';
@@ -333,7 +334,7 @@ class CategoryRow extends StatelessWidget {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(cat.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: F.sans(14, w: FontWeight.w600, c: t.ink)),
               const SizedBox(height: 2),
-              Text('${cat.gu} · ${inr(cat.count)} Qs', style: F.sans(11, c: t.muted)),
+              Text('${cat.gu} · ${inr(cat.qCount)} Qs', style: F.sans(11, c: t.muted)),
             ]),
           ),
           Container(

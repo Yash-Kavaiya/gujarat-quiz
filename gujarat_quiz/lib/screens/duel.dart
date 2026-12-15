@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../data/categories.dart';
-import '../data/content.dart';
 import '../data/questions.dart';
 import '../state/app_state.dart';
 import '../theme/tokens.dart';
@@ -14,8 +13,14 @@ import '../widgets/coin.dart';
 import '../widgets/common.dart';
 import 'live_duel.dart';
 
-/// 1v1 duel. Opponents are simulated locally (bot with ELO-based accuracy) until
-/// a realtime backend is connected — see README.
+/// Practice duel against the computer (free, no stakes, not ranked). Real 1v1 duels
+/// against friends run through [_LiveCard] → live_duel.dart.
+class _Bot {
+  final String name, initials;
+  final int elo;
+  const _Bot(this.name, this.initials, this.elo);
+}
+
 class DuelScreen extends StatefulWidget {
   const DuelScreen({super.key});
   @override
@@ -28,7 +33,7 @@ class _DuelScreenState extends State<DuelScreen> {
   static const nQ = 10, secs = 20;
   final rng = Random();
   _Phase phase = _Phase.invite;
-  Friend? opp;
+  _Bot? opp;
   List<Question> qs = [];
   int idx = 0, my = 0, their = 0, timeLeft = secs;
   int? myPick, oppPick;
@@ -43,18 +48,12 @@ class _DuelScreenState extends State<DuelScreen> {
     super.dispose();
   }
 
-  void challenge(Friend f) {
-    final app = context.read<AppState>();
-    // Computer matches are free practice when the server economy is on.
-    if (!app.server && !app.spend(Econ.duelStake, '1v1 Duel stake · ${f.name}')) {
-      context.toast('You need ${Econ.duelStake} coins to duel.');
-      return;
-    }
+  void challenge(_Bot f) {
     setState(() {
       opp = f;
       phase = _Phase.waiting;
     });
-    _timer = Timer(Duration(milliseconds: 1800 + rng.nextInt(1400)), () {
+    _timer = Timer(const Duration(milliseconds: 800), () {
       if (!mounted) return;
       qs = pickQuestions(catById('gpsc'), nQ);
       setState(() => phase = _Phase.match);
@@ -64,8 +63,6 @@ class _DuelScreenState extends State<DuelScreen> {
 
   void cancelWaiting() {
     _timer?.cancel();
-    final app = context.read<AppState>();
-    if (!app.server) app.earn(Econ.duelStake, 'Duel cancelled · refund');
     setState(() => phase = _Phase.invite);
   }
 
@@ -125,7 +122,6 @@ class _DuelScreenState extends State<DuelScreen> {
     if (idx + 1 >= nQ) {
       _timer?.cancel();
       final app = context.read<AppState>();
-      app.settleDuel(won: my > their, draw: my == their, opponent: opp!.name);
       app.finishQuiz(catId: 'gpsc', kind: 'duel', questions: qs, choices: picks, totalSecs: nQ * secs, label: '1v1 Duel');
       setState(() => phase = _Phase.done);
     } else {
@@ -176,45 +172,34 @@ class _DuelScreenState extends State<DuelScreen> {
               _setting(t, 'Your record', Text('${app.duelWins}W – ${app.duelLosses}L · ${app.elo} ELO'), last: true),
             ]),
           ),
-          SectionTitle(app.server ? 'Practice vs computer (free)' : 'Challenge a friend'),
+          const _LiveCard(),
+          const SectionTitle('Practice vs computer'),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Column(children: [
-              for (final f in friends)
-                Container(
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  decoration: cardDeco(t, r: 14),
-                  child: Row(children: [
-                    Stack(children: [
-                      Avatar(initials: f.initials, size: 40),
-                      if (f.online)
-                        Positioned(
-                          bottom: 0, right: 0,
-                          child: Container(width: 12, height: 12, decoration: BoxDecoration(shape: BoxShape.circle, color: t.ok, border: Border.all(color: t.card, width: 2))),
-                        ),
-                    ]),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(f.name, style: F.sans(14, w: FontWeight.w600, c: t.ink)),
-                        const SizedBox(height: 2),
-                        Text('${f.online ? 'Online now' : 'Last seen 2h ago'} · ${f.city} · ${f.elo}', style: F.sans(11, c: t.muted)),
-                      ]),
-                    ),
-                    Tap(
-                      onTap: f.online ? () => challenge(f) : null,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                        decoration: BoxDecoration(color: f.online ? t.ink : t.soft, borderRadius: BorderRadius.circular(999)),
-                        child: Text('Challenge', style: F.sans(12, w: FontWeight.w700, c: f.online ? t.paper : t.muted)),
-                      ),
-                    ),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: cardDeco(t, r: 14),
+              child: Row(children: [
+                const Avatar(initials: 'PC', size: 40),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('Computer', style: F.sans(14, w: FontWeight.w600, c: t.ink)),
+                    const SizedBox(height: 2),
+                    Text('Free practice · no coins at stake · not ranked', style: F.sans(11, c: t.muted)),
                   ]),
                 ),
-            ]),
+                Tap(
+                  onTap: () => challenge(_Bot('Computer', 'PC', app.elo)),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                    decoration: BoxDecoration(color: t.ink, borderRadius: BorderRadius.circular(999)),
+                    child: Text('Practice', style: F.sans(12, w: FontWeight.w700, c: t.paper)),
+                  ),
+                ),
+              ]),
+            ),
           ),
-          const _LiveCard(),
         ]),
       ),
     );
@@ -254,9 +239,9 @@ class _DuelScreenState extends State<DuelScreen> {
               )),
             ]),
             const SizedBox(height: 32),
-            Text('${opp!.name} is joining…', style: F.serif(22, c: Colors.white)),
+            Text('Starting practice…', style: F.serif(22, c: Colors.white)),
             const SizedBox(height: 8),
-            Text('$nQ Qs · ${secs}s · ${Econ.duelStake} coins each', style: F.sans(13, c: withA(Colors.white, 0.6))),
+            Text('$nQ Qs · ${secs}s each · free practice', style: F.sans(13, c: withA(Colors.white, 0.6))),
             const SizedBox(height: 40),
             SecondaryBtn('Cancel match', bg: withA(Colors.white, 0.1), fg: Colors.white, border: withA(Colors.white, 0.2),
                 pad: const EdgeInsets.symmetric(horizontal: 18, vertical: 10), fontSize: 13, onTap: cancelWaiting),
@@ -422,7 +407,7 @@ class _DuelScreenState extends State<DuelScreen> {
             Text('$my – $their', textAlign: TextAlign.center, style: F.serif(72, w: FontWeight.w600, c: t.ink, ls: -3)),
             const SizedBox(height: 8),
             Text(
-              draw ? 'Stakes refunded. Rematch?' : won ? 'You beat ${opp!.name}. +${Econ.duelStake * 2} coins.' : '${opp!.name} took this one. Missed questions are in your Mistakes deck.',
+              draw ? 'A draw. Rematch?' : won ? 'You beat the computer. Ready for a real friend?' : 'The computer took this one. Missed questions are in your Mistakes deck.',
               textAlign: TextAlign.center, style: F.sans(15, c: t.muted, h: 1.5),
             ),
             if (won) ...[const SizedBox(height: 24), const Center(child: Floating(child: Coin(size: 90, glow: true)))],

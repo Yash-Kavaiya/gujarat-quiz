@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../services/backend.dart';
 import '../state/app_state.dart';
+import 'auth.dart';
 import '../theme/tokens.dart';
 import '../widgets/coin.dart';
 import '../widgets/common.dart';
@@ -12,19 +14,37 @@ class OnboardingScreen extends StatefulWidget {
 }
 
 class _OnboardingScreenState extends State<OnboardingScreen> {
-  int phase = 0; // 0 welcome, 1 goal, 2 name, 3 bonus
+  // 0 welcome, 1 goal, 2 name + referral, 3 bonus. Signed-in players skip the welcome.
+  late int phase = Backend.I.hasAccount ? 1 : 0;
   String? goal;
   final nameCtl = TextEditingController();
   final refCtl = TextEditingController();
   bool claiming = false;
 
   static const goals = [
-    ('gpsc', 'GPSC Class 1 & 2', 'Prelims 2026'),
+    ('gpsc', 'GPSC Class 1 & 2', 'Prelims & Mains'),
     ('gsssb', 'GSSSB Clerk', 'CCE pattern'),
     ('talati', 'Talati cum Mantri', 'GPSSB'),
     ('psi', 'Police Sub Inspector', 'Physical + Written'),
     ('explore', 'Just exploring', 'Show me everything'),
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    nameCtl.text = context.app.name;
+  }
+
+  Future<void> _auth(AuthMode mode) async {
+    final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => AuthScreen(initial: mode)));
+    if (ok != true || !mounted) return;
+    // Signed in to an account that already finished onboarding → the app opens directly.
+    if (context.app.onboarded) return;
+    setState(() {
+      nameCtl.text = context.app.name;
+      phase = 1;
+    });
+  }
 
   @override
   void dispose() {
@@ -79,16 +99,20 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             const SizedBox(height: 20),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 300),
-              child: Text('17,000+ questions sourced from GPSC, GSSSB & GPSSB papers. Bilingual. Offline. Built for Gujarat.',
+              child: Text('Practice questions for GPSC, GSSSB, GPSSB and police exams, with explanations. Built for Gujarat.',
                   style: F.sans(15, c: t.muted, h: 1.5)),
             ),
             const Spacer(),
-            PrimaryBtn('Get started →', onTap: () => setState(() => phase = 1)),
-            const SizedBox(height: 10),
-            SecondaryBtn('I already have an account', bg: Colors.transparent, onTap: () {
-              context.toast('Account sync is coming soon — starting a fresh profile on this device.');
-              setState(() => phase = 1);
-            }),
+            if (Backend.I.ready) ...[
+              PrimaryBtn('Create account →', onTap: () => _auth(AuthMode.signUp)),
+              const SizedBox(height: 10),
+              SecondaryBtn('I already have an account', bg: Colors.transparent, onTap: () => _auth(AuthMode.signIn)),
+            ] else ...[
+              Text('Can\'t reach the server, so you\'ll start offline on this device. Create an account from Settings once you\'re online.',
+                  style: F.sans(12, c: t.muted, h: 1.4)),
+              const SizedBox(height: 10),
+              PrimaryBtn('Start offline →', onTap: () => setState(() => phase = 1)),
+            ],
           ]),
         );
       case 1:

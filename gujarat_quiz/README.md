@@ -34,7 +34,7 @@ Every screen from the design, built in Flutter and wired to real app state. That
 | **Coin Shop** | 5 coin packs, Pro monthly / lifetime, hint and freeze bundles. Paid through **Google Play / App Store** with server-side receipt checks; restore purchases |
 | **Streak** | Real calendar (browse past months), quizzed / frozen / missed days, monthly rate, **Streak Freeze** (200 coins, max 2/week, used automatically on a missed day), milestone rewards at 7 / 14 / 30 / 100 days |
 | **Capsules** | 6 study capsules with TL;DR and key points, bookmark, share, "Quiz me" |
-| **1v1 Duel** | **Live duels against real friends**: create a room, share the code, they join; answers sync live through Firestore and the server pays the winner. Also free practice matches against a computer opponent whose accuracy scales with ELO |
+| **1v1 Duel** | **Live duels against real friends**: create a room, share the code, they join; answers sync live through Firestore and the server pays the winner. Also free, unranked practice matches against a clearly labelled computer opponent |
 | **Analytics** | Predicted score out of 200 vs cutoff, accuracy trend chart (7d / 30d / All), topic mastery grid, "Focus next" (tap to practise) |
 | **Mistakes** | Spaced-repetition flashcards built from every wrong answer (Again 1 min / Good 3 days / Easy 9 days), bookmarked capsules |
 | **Exam Hub** | Live day countdowns, track / untrack exams, previous-year papers (free or 80 coins to unlock). Exams and papers can be edited in the admin panel |
@@ -95,7 +95,9 @@ The app runs **offline until Firebase is connected**: `lib/firebase_options.dart
 | `leaderboard/{week}/entries/{uid}` | `name, points, updatedAt` | the user, own entry only, points capped |
 | `admins/{uid}` | anything | nobody (set by hand in the console) |
 
-Every player signs in anonymously and gets a uid. Progress syncs to `users/{uid}` (debounced). Creating an account in Settings upgrades the anonymous user and keeps the same uid; signing in on a new phone restores progress. The Compete tab switches to the **live weekly leaderboard** once 3 or more players have points, and shows sample data before that.
+**Accounts.** New players create an account (name, email, password) on the first screen, or sign in to an existing one; Firebase Auth email/password handles it. Sign-up sends a verification email; Settings shows the verification status and has Change password (reset email), Sign out and Delete account (deletes the Auth user and `users/{uid}`). Before signing in the app uses an anonymous user to read public content; signing up upgrades it in place (same uid), and signing in on a new phone restores that account's progress. Players from older builds who never made an account are asked to create one (their progress is kept).
+
+**Real data only.** The app ships no sample players, friends, exam dates or past-paper lists. The Compete tab shows only real players for the current week (with an empty state until someone scores), the Home rank is the player's real rank, category question counts are counted from the actual question bank, exams and past papers come only from what admins add in the admin panel, and a past paper is playable only once its own questions are uploaded. Practice duels are against a clearly labelled computer opponent (free, not ranked); real duels are against friends by room code.
 
 ### Bulk upload format
 CSV with a header row: `question, question_gu, option_a, option_b, option_c, option_d, answer, topic, explanation`
@@ -167,7 +169,7 @@ CI runs both on every PR.
 - **Google Play:** in Play Console → *Users and permissions*, invite the Cloud Functions service account (`<project-id>@appspot.gserviceaccount.com`) with *View financial data* and *Manage orders and subscriptions*.
 - **App Store:** set `APPLE_APP_ID` (and `APPLE_ENV=Sandbox` while testing) in `functions/.env`.
 
-Prices shown in the shop come from the store. Until a product exists in the store, the app falls back to a clearly-labelled **demo purchase**, which only works with the server economy off. With it on, the server never credits an unverified purchase. The web app has no store billing.
+Prices shown in the shop come from the store. Until a product exists in the store, tapping it says it isn't on sale yet; nothing is ever granted without a real store payment. With the server economy on, the server verifies every purchase with Google / Apple before crediting it. The web app has no store billing.
 
 ## Push notifications
 
@@ -194,3 +196,11 @@ Until a collection has documents, the app shows its built-in content.
 3. **Phone OTP login** would suit this audience better than email; it needs the Blaze plan for SMS.
 4. **Fonts:** loaded at runtime by `google_fonts`. To work fully offline, bundle the TTFs in `assets/`.
 5. **Web push:** needs a VAPID key and a messaging service worker. Web users get announcements in the Inbox only.
+
+### Testing sign-in locally (emulators)
+```bash
+cd gujarat_quiz
+flutter build web --release --no-web-resources-cdn --dart-define=USE_EMULATORS=true
+firebase emulators:start --only auth,firestore,functions,hosting   # needs Java 21
+```
+Open http://localhost:5000. Accounts and data live only in the emulators; verification and reset links appear at http://127.0.0.1:9099/emulator/v1/projects/<project>/oobCodes.
