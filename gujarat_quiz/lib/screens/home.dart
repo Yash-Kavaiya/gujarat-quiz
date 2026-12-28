@@ -100,6 +100,8 @@ class HomeScreen extends StatelessWidget {
           Expanded(child: _StatTile('${app.quizzesTaken}', 'Quizzes', null)),
         ]),
       ),
+      const _DailyReward(),
+      const _SmartCard(),
       const QuickActions(),
       SectionTitle('Recommended for you', action: 'See all 25 →', onAction: () => goTab(context, 1)),
       SizedBox(
@@ -365,4 +367,101 @@ class _DashedBorder extends CustomPainter {
 
 class DashedBorder extends _DashedBorder {
   DashedBorder(super.color, super.radius);
+}
+
+/// Daily check-in reward. Hidden once claimed.
+class _DailyReward extends StatefulWidget {
+  const _DailyReward();
+  @override
+  State<_DailyReward> createState() => _DailyRewardState();
+}
+
+class _DailyRewardState extends State<_DailyReward> {
+  bool busy = false;
+
+  Future<void> _claim() async {
+    setState(() => busy = true);
+    try {
+      final n = await context.read<AppState>().claimDaily();
+      if (mounted && n > 0) context.toast('+$n coins added');
+    } on ServerError catch (e) {
+      if (mounted) context.toast(e.message);
+    }
+    if (mounted) setState(() => busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppState>();
+    if (!app.canCheckin) return const SizedBox.shrink();
+    final day = (app.nextCheckinStreak - 1) % 7 + 1;
+    return _ActionCard(
+      leading: const Coin(size: 34),
+      title: 'Daily reward · day $day of 7',
+      sub: day == 7 ? 'Your 7-day bonus is ready' : 'Claim 7 days in a row for +${Econ.checkinWeekBonus} extra',
+      action: busy ? '…' : '+${app.nextCheckinReward}',
+      onTap: busy ? null : _claim,
+    );
+  }
+}
+
+/// Shortcut to a quiz on the player's weakest topics. Hidden until there are some.
+class _SmartCard extends StatelessWidget {
+  const _SmartCard();
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final topics = context.watch<AppState>().smartTopics;
+    if (topics.isEmpty) return const SizedBox.shrink();
+    return _ActionCard(
+      leading: Container(
+        width: 34, height: 34,
+        decoration: BoxDecoration(color: t.soft, borderRadius: BorderRadius.circular(10)),
+        alignment: Alignment.center,
+        child: Text('◎', style: F.serif(16, w: FontWeight.w700, c: t.primaryDeep)),
+      ),
+      title: 'Smart practice',
+      sub: topics.map((x) => topicLabels[x] ?? x).join(' · '),
+      action: 'Start',
+      onTap: () => startSmart(context),
+    );
+  }
+}
+
+class _ActionCard extends StatelessWidget {
+  final Widget leading;
+  final String title, sub, action;
+  final VoidCallback? onTap;
+  const _ActionCard({required this.leading, required this.title, required this.sub, required this.action, required this.onTap});
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+      child: Tap(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: cardDeco(t, r: 16),
+          child: Row(children: [
+            leading,
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(title, style: F.sans(14, w: FontWeight.w600, c: t.ink)),
+                const SizedBox(height: 2),
+                Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: F.sans(12, c: t.muted)),
+              ]),
+            ),
+            const SizedBox(width: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+              decoration: BoxDecoration(color: t.ink, borderRadius: BorderRadius.circular(999)),
+              child: Text(action, style: F.sans(13, w: FontWeight.w700, c: t.paper)),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
 }

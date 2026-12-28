@@ -29,6 +29,7 @@ service cloud.firestore {
       allow create, update: if isAdmin() && validQuestion(request.resource.data);
       allow delete: if isAdmin();
     }
+    match /stats/{id} { allow read: if signedIn(); allow write: if isAdmin(); }
     match /exams/{id} { allow read: if true; allow write: if isAdmin(); }
     match /capsules/{id} { allow read: if true; allow write: if isAdmin(); }
     match /papers/{id} { allow read: if true; allow write: if isAdmin(); }
@@ -50,6 +51,23 @@ service cloud.firestore {
     }
     match /referralCodes/{code} { allow read, write: if false; }
     match /purchases/{id} { allow read, write: if false; }
+
+    // Player reports about wrong questions: write-only for players, handled by admins.
+    match /reports/{id} {
+      allow create: if signedIn()
+        && id == request.auth.uid + '_' + request.resource.data.qid
+        && request.resource.data.keys().hasOnly(['uid', 'qid', 'reason', 'note', 'q', 'at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.qid is string && request.resource.data.qid.size() <= 200
+        && request.resource.data.reason in ['wrong_answer', 'typo', 'outdated', 'other']
+        && request.resource.data.note is string && request.resource.data.note.size() <= 500
+        && request.resource.data.q is string && request.resource.data.q.size() <= 2000
+        && request.resource.data.at == request.time;
+      allow read, delete: if isAdmin();
+    }
+
+    // Finished weeks: `closed` + `winners`, written by the closeWeek function.
+    match /leaderboard/{week} { allow read: if signedIn(); allow write: if false; }
 
     // Weekly leaderboard. In server-economy mode only Cloud Functions write it.
     match /leaderboard/{week}/entries/{uid} {

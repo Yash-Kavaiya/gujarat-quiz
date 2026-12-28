@@ -44,6 +44,7 @@ class LeaderboardScreen extends StatelessWidget {
             ]),
           ),
           body,
+          if (be.serverEconomy) const _LastWeek(),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
             child: Row(children: [
@@ -54,7 +55,7 @@ class LeaderboardScreen extends StatelessWidget {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-            child: Text('Earn 10 points per correct answer, +50 for any quiz scored 80%+. Practice to climb.',
+            child: Text('Earn 10 points per correct answer, +50 for any quiz scored 80%+.${be.serverEconomy ? ' The top 3 each week win ${inr(Econ.weeklyPrize)} coins each.' : ''}',
                 style: F.sans(12, c: t.muted, h: 1.4)),
           ),
         ]);
@@ -182,6 +183,42 @@ class _Podium extends StatelessWidget {
           ]),
         ),
       ]),
+    );
+  }
+}
+
+/// Winners of the most recent finished week.
+class _LastWeek extends StatelessWidget {
+  const _LastWeek();
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final uid = Backend.I.user?.uid;
+    final now = DateTime.now();
+    return FutureBuilder(
+      future: Backend.I.weekWinners(weekId(DateTime(now.year, now.month, now.day - 7))),
+      builder: (_, snap) {
+        final w = snap.data ?? const [];
+        if (w.isEmpty) return const SizedBox.shrink();
+        return Container(
+          margin: const EdgeInsets.fromLTRB(20, 18, 20, 0),
+          padding: const EdgeInsets.all(16),
+          decoration: cardDeco(t),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Last week\'s winners', style: F.serif(18, w: FontWeight.w600, c: t.ink)),
+            const SizedBox(height: 8),
+            for (final (i, r) in w.indexed)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(children: [
+                  SizedBox(width: 28, child: Text('${i + 1}', style: F.mono(13, c: t.muted))),
+                  Expanded(child: Text(r['uid'] == uid ? 'You' : '${r['name']}', style: F.sans(14, w: FontWeight.w600, c: t.ink))),
+                  Text('${inr((r['points'] as num? ?? 0).toInt())} pts', style: F.mono(12, w: FontWeight.w500, c: t.muted)),
+                ]),
+              ),
+          ]),
+        );
+      },
     );
   }
 }

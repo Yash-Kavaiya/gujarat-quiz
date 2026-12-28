@@ -11,6 +11,7 @@ import '../state/app_state.dart';
 import '../theme/tokens.dart';
 import '../widgets/coin.dart';
 import '../widgets/common.dart';
+import '../widgets/question_actions.dart';
 import 'results.dart';
 
 /// Launch a practice quiz for a category (charges the entry cost after confirmation).
@@ -44,16 +45,57 @@ Future<void> startPractice(BuildContext context, String catId) async {
   ));
 }
 
-/// Maps server-chosen question ids to questions, reloading the bank once if some are missing.
+/// Ten questions from the player's weakest topics.
+Future<void> startSmart(BuildContext context) async {
+  final app = context.read<AppState>();
+  final topics = app.smartTopics;
+  if (topics.isEmpty) {
+    context.toast(app.quizzesTaken == 0 ? 'Play a quiz first, so we know what to focus on.' : 'No weak topics right now. Great work!');
+    return;
+  }
+  if (!app.canAfford(Econ.smartCost)) {
+    _notEnough(context, Econ.smartCost);
+    return;
+  }
+  final ok = await confirmDialog(context,
+      title: 'Smart practice',
+      body: '10 questions on your weakest topics: ${topics.map((t) => topicLabels[t] ?? t).join(', ')}.\nEntry costs ${Econ.smartCost} coins. Earn ${Econ.perCorrect} per correct answer.',
+      ok: 'Start · ${Econ.smartCost} coins');
+  if (!ok || !context.mounted) return;
+  final r = await app.spendItem('smart:${topics.join(',')}', cost: Econ.smartCost, label: 'Smart practice');
+  if (!context.mounted) return;
+  if (!r.ok) {
+    context.toast(r.error!);
+    return;
+  }
+  final qs = await resolveQuestions(r.questionIds) ?? pickQuestions(catById('gpsc'), 10, topics: topics);
+  if (!context.mounted) return;
+  Navigator.of(context).push(MaterialPageRoute(
+    builder: (_) => QuizScreen(catId: 'gpsc', kind: 'smart', questions: qs, label: 'Smart practice', sessionId: r.sessionId),
+  ));
+}
+
+/// Free revision of up to 20 saved questions, in random order. No coins or points.
+Future<void> startSaved(BuildContext context) async {
+  final app = context.read<AppState>();
+  final ids = (app.savedQuestions.toList()..shuffle()).take(20).toList();
+  await Backend.I.ensureQuestions(ids);
+  if (!context.mounted) return;
+  final qs = ids.map(qByIdOrNull).whereType<Question>().toList();
+  if (qs.isEmpty) {
+    context.toast('Couldn\'t load your saved questions. Check your connection.');
+    return;
+  }
+  Navigator.of(context).push(MaterialPageRoute(
+    builder: (_) => QuizScreen(catId: 'gpsc', kind: 'review', questions: qs, label: 'Saved questions'),
+  ));
+}
+
+/// Maps server-chosen question ids to questions, fetching the ones not on this phone.
 Future<List<Question>?> resolveQuestions(List<String>? ids) async {
   if (ids == null) return null;
-  List<Question> map() => ids.map(qByIdOrNull).whereType<Question>().toList();
-  var qs = map();
-  if (qs.length < ids.length) {
-    await Backend.I.loadQuestions();
-    qs = map();
-  }
-  return qs;
+  await Backend.I.ensureQuestions(ids);
+  return ids.map(qByIdOrNull).whereType<Question>().toList();
 }
 
 Future<void> startDaily(BuildContext context) async {
@@ -146,7 +188,7 @@ class _QuizScreenState extends State<QuizScreen> {
       revealed = true;
       choices.add(choice);
     });
-    if (choice == q.answer) {
+    if (choice == q.answer && widget.kind != 'review') {
       Future.delayed(const Duration(milliseconds: 150), () => mounted ? setState(() => coinPop = true) : null);
       Future.delayed(const Duration(milliseconds: 1400), () => mounted ? setState(() => coinPop = false) : null);
     }
@@ -203,7 +245,7 @@ class _QuizScreenState extends State<QuizScreen> {
   Future<bool> _confirmQuit() async {
     if (choices.length == total) return true;
     return confirmDialog(context,
-        title: 'Leave this quiz?', body: 'Your entry coins won\'t be refunded and progress will be lost.', ok: 'Leave', okColor: context.read<AppState>().t.bad);
+        title: 'Leave this quiz?', body: widget.kind == 'review' ? 'You can start again any time.' : 'Your entry coins won\'t be refunded and progress will be lost.', ok: 'Leave', okColor: context.read<AppState>().t.bad);
   }
 
   @override
@@ -231,7 +273,7 @@ class _QuizScreenState extends State<QuizScreen> {
                   IconBtn('←', onTap: () => Navigator.of(context).maybePop()),
                   Expanded(
                     child: Column(children: [
-                      Text('${cat.short} · ${widget.kind == 'daily' ? 'Daily' : 'Practice'}'.toUpperCase(),
+                      Text((const {'smart': 'Smart practice', 'review': 'Saved questions'}[widget.kind] ?? '${cat.short} · ${widget.kind == 'daily' ? 'Daily' : 'Practice'}').toUpperCase(),
                           style: F.sans(10, w: FontWeight.w600, c: t.muted, ls: 1.5)),
                       const SizedBox(height: 2),
                       Text('${(idx + 1).toString().padLeft(2, '0')} / ${total.toString().padLeft(2, '0')}', style: F.mono(14, c: t.ink)),
@@ -317,6 +359,7 @@ class _QuizScreenState extends State<QuizScreen> {
                         Text(q.why, style: F.sans(13, c: t.ink, h: 1.4)),
                       ]),
                     ),
+                  if (revealed) Padding(padding: const EdgeInsets.symmetric(horizontal: 20), child: QuestionActions(q)),
                 ]),
               ),
               // Footer

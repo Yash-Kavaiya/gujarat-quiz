@@ -218,66 +218,112 @@ const questionBank = <Question>[
       'Umashankar Joshi shared the 1967 Jnanpith Award for "Nishith".'),
 ];
 
-/// Questions loaded from Firestore (admin uploads). Merged with the built-in bank.
-final List<Question> remoteQuestions = [];
-List<Question> get allQuestions => [...questionBank, ...remoteQuestions];
+// ─── In-memory question bank ─────────────────────────────────
+// Built-in questions + questions loaded from Firestore, de-duplicated by id (Firestore
+// wins). Indexed by id, topic and paper, so look-ups and category counts don't rescan the
+// bank. The index is rebuilt lazily, only after the bank changes.
 
-Question qById(String id) => allQuestions.firstWhere((q) => q.id == id);
-Question? qByIdOrNull(String id) {
-  for (final q in allQuestions) {
-    if (q.id == id) return q;
+final Map<String, Question> _remote = {};
+final Set<String> _hidden = {}; // hidden or deleted by an admin (also hides built-ins)
+_Index? _cache;
+
+class _Index {
+  final Map<String, Question> byId;
+  final List<Question> all;
+  final Map<String, List<Question>> byTopic = {}, byPaper = {};
+  _Index(this.byId) : all = List.unmodifiable(byId.values) {
+    for (final q in all) {
+      (byTopic[q.topic] ??= []).add(q);
+      if (q.paper != null) (byPaper[q.paper!] ??= []).add(q);
+    }
   }
-  return null;
 }
+
+_Index get _index => _cache ??= _Index({
+      for (final q in questionBank)
+        if (!_hidden.contains(q.id)) q.id: q,
+      ..._remote,
+    });
+
+/// Applies changes from Firestore. [reset] drops everything loaded before.
+void applyQuestions({Iterable<Question> upserts = const [], Iterable<String> removed = const [], bool reset = false}) {
+  if (reset) {
+    _remote.clear();
+    _hidden.clear();
+  }
+  for (final q in upserts) {
+    _remote[q.id] = q;
+    _hidden.remove(q.id);
+  }
+  for (final id in removed) {
+    _remote.remove(id);
+    _hidden.add(id);
+  }
+  _cache = null;
+}
+
+List<Question> get allQuestions => _index.all;
+Question? qByIdOrNull(String id) => _index.byId[id];
+
+/// True when an admin hid or deleted this question.
+bool questionGone(String id) => _hidden.contains(id);
+
+List<Question> _ofTopics(List<String> ts) =>
+    ts.isEmpty ? [...allQuestions] : [for (final t in ts.toSet()) ...?_index.byTopic[t]];
+
+/// Live question counts per topic, published by admins in `stats/questions`. Used when the
+/// server picks quiz questions and the phone doesn't hold the whole bank.
+Map<String, int>? remoteTopicCounts;
+Map<String, int>? remotePaperCounts;
 
 final _rng = Random();
 
-/// Real number of distinct questions available to a category right now
-/// (built-in + loaded from Firestore).
+/// Real number of distinct questions available to a category right now.
 extension CategoryQuestionCount on Category {
   int get qCount {
-    final ids = <String>{};
-    for (final q in allQuestions) {
-      if (topics.isEmpty || topics.contains(q.topic)) ids.add(q.id);
-    }
-    return ids.length;
+    final r = remoteTopicCounts;
+    int count(String t) => r != null ? (r[t] ?? 0) : (_index.byTopic[t]?.length ?? 0);
+    return topics.isEmpty ? totalQuestionCount : topics.fold(0, (a, t) => a + count(t));
   }
 }
 
 /// Total distinct questions in the bank.
-int get totalQuestionCount => allQuestions.map((q) => q.id).toSet().length;
+int get totalQuestionCount => remoteTopicCounts?.values.fold<int>(0, (a, n) => a + n) ?? allQuestions.length;
 
 /// Pick `n` questions for a category (falls back to the full bank when the pool is small).
 List<Question> pickQuestions(Category cat, int n, {List<String>? topics}) {
-  final ts = topics ?? cat.topics;
-  final bank = allQuestions;
-  var pool = ts.isEmpty ? [...bank] : bank.where((q) => ts.contains(q.topic)).toList();
-  pool.shuffle(_rng);
+  final pool = _ofTopics(topics ?? cat.topics)..shuffle(_rng);
   if (pool.length < n) {
-    final extra = bank.where((q) => !pool.contains(q)).toList()..shuffle(_rng);
-    pool = [...pool, ...extra.take(n - pool.length)];
+    final have = {for (final q in pool) q.id};
+    final extra = allQuestions.where((q) => !have.contains(q.id)).toList()..shuffle(_rng);
+    pool.addAll(extra.take(n - pool.length));
   }
   return pool.take(n).toList();
 }
 
-/// Mock paper ordered by section; returns questions and section start indices.
-/// Max questions per mock section (keeps the paper ≤ 100 Qs as the bank grows).
+/// Max questions per mock section (keeps the paper ≤ 102 Qs as the bank grows).
 const sectionCap = 34;
 
+/// Mock paper ordered by section; returns questions and section start indices.
 (List<Question>, Map<String, int>) buildMockPaper() {
   final out = <Question>[];
   final starts = <String, int>{};
   mockSections.forEach((name, ts) {
     starts[name] = out.length;
-    final sec = allQuestions.where((q) => ts.contains(q.topic)).toList()..shuffle(_rng);
-    out.addAll(sec.take(sectionCap));
+    out.addAll((_ofTopics(ts)..shuffle(_rng)).take(sectionCap));
   });
   return (out, starts);
 }
 
+/// How many questions a mock paper has right now.
+int get mockPaperSize => mockSections.values.fold(0, (a, ts) {
+      final n = ts.fold<int>(0, (x, t) => x + (remoteTopicCounts != null ? (remoteTopicCounts![t] ?? 0) : (_index.byTopic[t]?.length ?? 0)));
+      return a + min(n, sectionCap);
+    });
+
+/// How many questions a previous-year paper has right now.
+int paperCount(String key) => remotePaperCounts?[key] ?? _index.byPaper[key]?.length ?? 0;
+
 /// Questions tagged with a previous-year paper key (uploaded by admins). Empty until
 /// an admin uploads that paper's questions.
-List<Question> paperQuestions(String key) {
-  final seen = <String>{};
-  return allQuestions.where((q) => q.paper == key && seen.add(q.id)).toList();
-}
+List<Question> paperQuestions(String key) => [...?_index.byPaper[key]];

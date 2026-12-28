@@ -17,6 +17,10 @@ export const ECON = {
   perfectBonus: 200,
   winThreshold: 80,
   sessionMaxAgeMs: 3 * 60 * 60 * 1000,
+  smartCost: 40,
+  checkinReward: 20,
+  checkinWeekBonus: 100, // on every 7th consecutive check-in
+  weeklyPrizes: [5000, 5000, 5000], // top 3 of the weekly leaderboard
   milestones: { 7: 100, 14: 300, 30: 1000, 100: 5000 } as Record<number, number>,
 };
 
@@ -65,6 +69,12 @@ export function priceFor(item: string, opts: { pro: boolean; hints: number }): S
       const c = CATEGORIES[arg];
       if (!c || arg === 'mock') return null;
       return { cost: c.cost, label: `Practice · ${arg}`, kind: 'practice', catId: arg, topics: c.topics, count: 10 };
+    }
+    case 'smart': {
+      // smart:<topic>,<topic>,... — weakest topics chosen by the app
+      const topics = (arg ?? '').split(',').map((t) => t.trim()).filter((t) => TOPICS.includes(t));
+      if (!topics.length || topics.length > 5) return null;
+      return { cost: ECON.smartCost, label: 'Smart practice', kind: 'practice', catId: 'smart', topics: [...new Set(topics)], count: 10 };
     }
     case 'daily':
       return { cost: ECON.dailyEntry, label: 'Daily Challenge entry', kind: 'daily', catId: 'pol', topics: ['polity', 'history', 'gk'], count: 15 };
@@ -231,4 +241,16 @@ export function shuffle<T>(a: T[], rand: () => number = Math.random): T[] {
     [r[i], r[j]] = [r[j], r[i]];
   }
   return r;
+}
+
+/** Daily check-in: +20, and +100 extra on every 7th consecutive day. Null when already claimed today. */
+export function checkin(lastDay: string | null, streak: number, today: string): { reward: number; streak: number } | null {
+  if (lastDay === today) return null;
+  const s = lastDay === addDays(today, -1) ? streak + 1 : 1;
+  return { reward: ECON.checkinReward + (s % 7 === 0 ? ECON.checkinWeekBonus : 0), streak: s };
+}
+
+/** The leaderboard week that ended most recently (the Monday before the current week). */
+export function previousWeekId(now: Date): string {
+  return addDays(istWeekId(now), -7);
 }

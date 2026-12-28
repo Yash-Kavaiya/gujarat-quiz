@@ -5,6 +5,7 @@ import '../state/app_state.dart';
 import '../theme/tokens.dart';
 import '../widgets/coin.dart';
 import '../widgets/common.dart';
+import '../widgets/question_actions.dart';
 import 'quiz.dart';
 import 'shell.dart';
 
@@ -236,6 +237,7 @@ class _ReviewSheet extends StatelessWidget {
               if (!ok) Text(c == null ? '— Skipped' : '✕ ${q.opts[c]}', style: F.sans(13, w: FontWeight.w600, c: t.bad)),
               const SizedBox(height: 6),
               Text(q.why, style: F.sans(12, c: t.muted, h: 1.4)),
+              QuestionActions(q),
             ]),
           );
         },

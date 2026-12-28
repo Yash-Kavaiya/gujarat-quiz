@@ -5,7 +5,7 @@
 // duel stakes and store purchases are decided on the server and can't be faked by a client.
 
 import { initializeApp } from 'firebase-admin/app';
-import { FieldValue, Firestore, getFirestore, Transaction, DocumentReference } from 'firebase-admin/firestore';
+import { FieldValue, Firestore, Timestamp, getFirestore, Transaction, DocumentReference } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { HttpsError, onCall, CallableRequest } from 'firebase-functions/v2/https';
@@ -14,7 +14,7 @@ import { logger } from 'firebase-functions';
 
 import {
   ECON, MOCK_SECTIONS, MOCK_SECTION_CAP, PRODUCTS, QuizKind, addDays, eloDelta, freezesThisWeek,
-  grade, istDay, istWeekId, leaderboardPoints, makeCode, playDay, priceFor, reward, shuffle,
+  checkin, grade, istDay, istWeekId, leaderboardPoints, previousWeekId, makeCode, playDay, priceFor, reward, shuffle,
 } from './economy';
 import { verifyApple, verifyGoogle } from './purchases';
 
@@ -48,9 +48,14 @@ interface Wallet {
   refMonth: string;
   refCount: number;
   createdAt: number;
+  checkinDay?: string | null;
+  checkinStreak?: number;
 }
 
 const walletRef = (uid: string) => db.collection('wallets').doc(uid) as DocumentReference<Wallet>;
+
+/** Firestore TTL deletes sessions / duels after `expireAt` (see firestore.indexes.json). */
+const inDays = (n: number) => Timestamp.fromMillis(Date.now() + n * 86400000);
 
 function requireAuth(req: CallableRequest): string {
   if (!req.auth) throw new HttpsError('unauthenticated', 'Sign in first.');
@@ -81,23 +86,48 @@ function view(w: Wallet) {
     coins: w.coins, hints: w.hints, freezes: w.freezes, pro: isPro(w), streak: w.streak, longest: w.longest,
     lastDay: w.lastDay, frozenDays: w.frozenDays, milestones: w.milestones, papers: w.papers, dailyDay: w.dailyDay,
     elo: w.elo, duelW: w.duelW, duelL: w.duelL, referralCode: w.referralCode, referredBy: w.referredBy,
-    refCount: w.refCount, freezesThisWeek: freezesThisWeek(w.freezeBuys, new Date()),
+    refCount: w.refCount, checkinDay: w.checkinDay ?? null, checkinStreak: w.checkinStreak ?? 0, freezesThisWeek: freezesThisWeek(w.freezeBuys, new Date()),
   };
 }
 
-/** Random active question ids, optionally limited to topics. */
+/**
+ * Random active question ids, optionally limited to topics.
+ *
+ * Every question carries a random `rand` in [0,1). We read a few short windows starting at
+ * random points, so a 10-question quiz costs ~10–15 document reads however large the bank is
+ * (scanning ids used to cost up to 3,000 reads per quiz).
+ */
 async function pickQuestionIds(topics: string[], count: number): Promise<string[]> {
-  let q = db.collection('questions').where('active', '==', true);
-  if (topics.length) q = q.where('topic', 'in', topics.slice(0, 30));
-  const snap = await q.select().limit(3000).get();
-  let ids = shuffle(snap.docs.map((d) => d.id));
-  if (ids.length < count && topics.length) {
-    // top up from the whole bank, like the app does offline
-    const all = await db.collection('questions').where('active', '==', true).select().limit(3000).get();
-    const extra = shuffle(all.docs.map((d) => d.id).filter((id) => !ids.includes(id)));
-    ids = [...ids, ...extra];
+  const base = () => {
+    let q = db.collection('questions').where('active', '==', true);
+    if (topics.length) q = q.where('topic', 'in', topics.slice(0, 30));
+    return q;
+  };
+  const picked = new Set<string>();
+  const WINDOW = 3; // small windows → less clustering of neighbours
+  for (let i = 0; i < Math.ceil(count / WINDOW) + 4 && picked.size < count; i++) {
+    const r = Math.random();
+    const n = Math.min(WINDOW, count - picked.size);
+    let snap = await base().orderBy('rand').startAt(r).limit(n).select().get();
+    snap.docs.forEach((d) => picked.add(d.id));
+    if (snap.size < n) {
+      snap = await base().orderBy('rand').endBefore(r).limit(n - snap.size).select().get();
+      snap.docs.forEach((d) => picked.add(d.id));
+    }
+    // Small bank for these topics: both windows cover it entirely, so stop early.
+    if (snap.size === 0 && picked.size > 0) break;
   }
-  return ids.slice(0, count);
+  if (picked.size < count) {
+    // Questions uploaded before `rand` existed (run "Prepare questions" in the admin panel),
+    // or a small bank: top up from whatever is there, bounded.
+    const legacy = await base().select().limit(500).get();
+    shuffle(legacy.docs).forEach((d) => { if (picked.size < count) picked.add(d.id); });
+  }
+  if (picked.size < count && topics.length) {
+    const any = await db.collection('questions').where('active', '==', true).orderBy('rand').startAt(Math.random()).limit(count * 2).select().get();
+    any.docs.forEach((d) => { if (picked.size < count) picked.add(d.id); });
+  }
+  return shuffle([...picked]).slice(0, count);
 }
 
 async function pickMockIds(): Promise<string[]> {
@@ -148,6 +178,21 @@ export const updateProfile = onCall(async (req) => {
   return { ok: true };
 });
 
+/** Daily check-in reward: +20 coins, +100 extra on every 7th consecutive day. */
+export const claimDaily = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const today = istDay(new Date());
+  return db.runTransaction(async (tx) => {
+    const w = await getWallet(tx, uid);
+    const c = checkin(w.checkinDay ?? null, w.checkinStreak ?? 0, today);
+    if (!c) throw new HttpsError('already-exists', 'Already claimed today. Come back tomorrow!');
+    const upd = { coins: w.coins + c.reward, checkinDay: today, checkinStreak: c.streak };
+    tx.update(walletRef(uid), upd);
+    addTxn(tx, uid, c.reward > ECON.checkinReward ? `Daily reward · day ${c.streak} bonus` : 'Daily reward', c.reward);
+    return { reward: c.reward, wallet: view({ ...w, ...upd }) };
+  });
+});
+
 // ─── Spending ────────────────────────────────────────────────────
 /**
  * Spend coins on an item from the server price table. Quiz items also open a session
@@ -163,7 +208,7 @@ export const spend = onCall(async (req) => {
   // Choose questions outside the transaction (queries are read-only and may be large).
   let questionIds: string[] | null = null;
   let paperFree = false;
-  if (item.startsWith('practice:') || item === 'daily') {
+  if (item.startsWith('practice:') || item.startsWith('smart:') || item === 'daily') {
     const p = priceFor(item, { pro: false, hints: 0 });
     if (!p) throw new HttpsError('invalid-argument', `Unknown item ${item}`);
     questionIds = await pickQuestionIds(p.topics ?? [], p.count ?? 10);
@@ -205,7 +250,7 @@ export const spend = onCall(async (req) => {
     if (questionIds) {
       const kind: QuizKind = item.startsWith('pyq:') ? 'pyq' : (p.kind ?? 'practice');
       const sref = walletRef(uid).collection('sessions').doc();
-      tx.create(sref, { kind, catId: p.catId ?? 'gpsc', label: p.label, questionIds, createdAt: Date.now(), used: false });
+      tx.create(sref, { kind, catId: p.catId ?? 'gpsc', label: p.label, questionIds, createdAt: Date.now(), expireAt: inDays(2), used: false });
       sessionId = sref.id;
     }
     return { wallet: view({ ...w, ...upd }), sessionId, questionIds };
@@ -213,11 +258,12 @@ export const spend = onCall(async (req) => {
 });
 
 // ─── Quiz submission ─────────────────────────────────────────────
-/** data: { sessionId, choices: (number|null)[], secs } */
+/** data: { sessionId, answers: { [questionId]: number|null }, secs } — or `choices` in question order (older apps). */
 export const submitQuiz = onCall(async (req) => {
   const uid = requireAuth(req);
   const sessionId = String(req.data?.sessionId ?? '');
-  const choices: (number | null)[] = Array.isArray(req.data?.choices) ? req.data.choices.map((c: unknown) => (typeof c === 'number' ? c : null)) : [];
+  const byId = req.data?.answers && typeof req.data.answers === 'object' ? (req.data.answers as Record<string, unknown>) : null;
+  const listed: (number | null)[] = Array.isArray(req.data?.choices) ? req.data.choices.map((c: unknown) => (typeof c === 'number' ? c : null)) : [];
   const now = new Date();
   const today = istDay(now);
   const week = istWeekId(now);
@@ -245,6 +291,7 @@ export const submitQuiz = onCall(async (req) => {
     }
 
     // all reads done — compute
+    const choices = byId ? s.questionIds.map((id) => (typeof byId[id] === 'number' ? (byId[id] as number) : null)) : listed;
     const g = grade(s.questionIds, key, choices);
     const { earned, won } = reward(s.kind, g);
     const st = playDay({ streak: w.streak, longest: w.longest, lastDay: w.lastDay, freezes: w.freezes, frozenDays: w.frozenDays, milestones: w.milestones }, today);
@@ -324,7 +371,7 @@ export const createDuel = onCall(async (req) => {
     addTxn(tx, uid, '1v1 Duel stake', -ECON.duelStake);
     tx.create(db.collection('duels').doc(code), {
       code, status: 'waiting', host: { uid, name: w.name, elo: w.elo }, guest: null, players: [uid],
-      questionIds, perQ: DUEL_SECS, answers: { [uid]: {} }, createdAt: Date.now(), startedAt: null, result: null,
+      questionIds, perQ: DUEL_SECS, answers: { [uid]: {} }, createdAt: Date.now(), expireAt: inDays(30), startedAt: null, result: null,
     });
     return { code, wallet: view({ ...w, coins: w.coins - ECON.duelStake }) };
   });
@@ -479,27 +526,109 @@ export const broadcast = onCall(async (req) => {
   return { id: ref.id, pushed };
 });
 
-/** 19:30 IST every day: remind players whose streak will break at midnight. */
-export const streakReminder = onSchedule({ schedule: '30 19 * * *', timeZone: 'Asia/Kolkata' }, async () => {
-  const today = istDay(new Date());
-  const snap = await db.collection('wallets').where('streak', '>', 0).select('streak', 'lastDay').limit(5000).get();
-  const due = snap.docs.filter((d) => d.get('lastDay') !== today && d.get('lastDay') === addDays(today, -1));
-  let sent = 0;
-  for (let i = 0; i < due.length; i += 100) {
-    const users = await db.getAll(...due.slice(i, i + 100).map((d) => db.collection('users').doc(d.id)));
-    for (const u of users) {
-      const tokens: string[] = (u.get('fcmTokens') as string[] | undefined) ?? [];
-      if (!tokens.length) continue;
-      const streak = due.find((d) => d.id === u.id)?.get('streak') ?? 0;
-      const res = await getMessaging().sendEachForMulticast({
-        tokens: tokens.slice(-10),
-        notification: { title: `🔥 ${streak}-day streak at risk`, body: 'Play one quiz before midnight to keep it going.' },
-        data: { kind: 'streak' },
-      });
-      sent += res.successCount;
-      const dead = res.responses.map((r, j) => (r.success ? null : tokens.slice(-10)[j])).filter((t): t is string => !!t);
-      if (dead.length) await u.ref.update({ fcmTokens: FieldValue.arrayRemove(...dead) });
-    }
+async function pushToUser(uid: string, title: string, body: string, kind: string) {
+  const u = await db.collection('users').doc(uid).get();
+  const tokens: string[] = ((u.get('fcmTokens') as string[] | undefined) ?? []).slice(-10);
+  if (!tokens.length) return 0;
+  const res = await getMessaging().sendEachForMulticast({ tokens, notification: { title, body }, data: { kind } });
+  const dead = res.responses.map((r, j) => (r.success ? null : tokens[j])).filter((t): t is string => !!t);
+  if (dead.length) await u.ref.update({ fcmTokens: FieldValue.arrayRemove(...dead) });
+  return res.successCount;
+}
+
+/**
+ * 19:30 IST every day: remind players whose streak breaks at midnight.
+ * Reads only the players who last played yesterday (indexed equality query), page by page.
+ */
+export const streakReminder = onSchedule({ schedule: '30 19 * * *', timeZone: 'Asia/Kolkata', timeoutSeconds: 540 }, async () => {
+  const yesterday = addDays(istDay(new Date()), -1);
+  let last: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+  let due = 0, sent = 0;
+  for (;;) {
+    let q = db.collection('wallets').where('lastDay', '==', yesterday).select('streak').limit(300);
+    if (last) q = q.startAfter(last);
+    const page = await q.get();
+    if (page.empty) break;
+    due += page.size;
+    const results = await Promise.allSettled(page.docs.map((d) =>
+      pushToUser(d.id, `🔥 ${d.get('streak')}-day streak at risk`, 'Play one quiz before midnight to keep it going.', 'streak')));
+    results.forEach((r) => { if (r.status === 'fulfilled') sent += r.value; });
+    last = page.docs[page.docs.length - 1];
+    if (page.size < 300) break;
   }
-  logger.info(`streakReminder: ${due.length} due, ${sent} pushes sent`);
+  logger.info(`streakReminder: ${due} due, ${sent} pushes sent`);
+});
+
+// ─── Weekly tournament ───────────────────────────────────────────
+/** Pays the top 3 of a finished week once and records the winners on `leaderboard/{week}`. */
+async function closeWeekFor(weekId: string) {
+  const meta = db.collection('leaderboard').doc(weekId);
+  const top = await meta.collection('entries').orderBy('points', 'desc').limit(3).get();
+  const result = await db.runTransaction(async (tx) => {
+    const m = await tx.get(meta);
+    if (m.get('closed') === true) return { alreadyClosed: true, winners: (m.get('winners') as unknown[]) ?? [] };
+    const winners = top.docs.filter((d) => (d.get('points') as number) > 0);
+    const wallets = await Promise.all(winners.map((d) => tx.get(walletRef(d.id))));
+    const rec = winners.map((d, i) => ({
+      uid: d.id, name: d.get('name') as string, points: d.get('points') as number,
+      prize: wallets[i].exists ? (ECON.weeklyPrizes[i] ?? 0) : 0,
+    }));
+    rec.forEach((r, i) => {
+      if (!r.prize) return;
+      const w = wallets[i].data()!;
+      tx.update(walletRef(r.uid), { coins: w.coins + r.prize });
+      addTxn(tx, r.uid, `Weekly leaderboard · #${i + 1}`, r.prize, true);
+    });
+    tx.set(meta, { closed: true, closedAt: FieldValue.serverTimestamp(), winners: rec }, { merge: true });
+    return { alreadyClosed: false, winners: rec };
+  });
+  if (!result.alreadyClosed) {
+    await Promise.allSettled((result.winners as { uid: string; prize: number }[]).map((r, i) =>
+      r.prize ? pushToUser(r.uid, `🏆 You finished #${i + 1} this week!`, `+${r.prize.toLocaleString('en-IN')} coins added to your balance.`, 'coin') : 0));
+  }
+  return result;
+}
+
+/** Monday 00:10 IST: close last week's leaderboard and pay the top 3. */
+export const closeWeek = onSchedule({ schedule: '10 0 * * 1', timeZone: 'Asia/Kolkata' }, async () => {
+  const r = await closeWeekFor(previousWeekId(new Date()));
+  logger.info('closeWeek', r);
+});
+
+/** Admin: close a specific past week by hand (e.g. if the schedule was missed). */
+export const closeWeekNow = onCall(async (req) => {
+  const uid = requireAuth(req);
+  await requireAdmin(uid);
+  const weekId = String(req.data?.weekId ?? previousWeekId(new Date()));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(weekId) || weekId >= istWeekId(new Date())) throw new HttpsError('invalid-argument', 'Only finished weeks can be closed.');
+  return closeWeekFor(weekId);
+});
+
+// ─── Maintenance ─────────────────────────────────────────────────
+/**
+ * Admin: adds `rand` (needed for scalable random picking) and `updatedAt` (needed for the
+ * app's incremental sync) to questions that don't have them. Safe to run any time.
+ */
+export const prepareQuestions = onCall({ timeoutSeconds: 540 }, async (req) => {
+  const uid = requireAuth(req);
+  await requireAdmin(uid);
+  let last: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+  let updated = 0;
+  for (;;) {
+    let q = db.collection('questions').orderBy('__name__').limit(400);
+    if (last) q = q.startAfter(last);
+    const page = await q.get();
+    if (page.empty) break;
+    const b = db.batch();
+    let n = 0;
+    for (const d of page.docs) {
+      const missing = typeof d.get('rand') !== 'number' || d.get('updatedAt') === undefined;
+      if (missing) { b.update(d.ref, { rand: Math.random(), updatedAt: FieldValue.serverTimestamp() }); n++; }
+    }
+    if (n) await b.commit();
+    updated += n;
+    last = page.docs[page.docs.length - 1];
+    if (page.size < 400) break;
+  }
+  return { updated };
 });

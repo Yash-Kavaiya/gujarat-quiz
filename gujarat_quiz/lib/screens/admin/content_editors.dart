@@ -343,10 +343,15 @@ class _ServerPanelState extends State<ServerPanel> {
         );
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       card('1 · Copy built-in data to Firestore',
-          'Run once after setup. Server grading needs every question in Firestore, and copying the content lets you edit the built-in study capsules. Exams and past papers have no built-in data: add the real ones in their tabs.', [
+          'Run once after setup. Server grading needs every question in Firestore, and copying the content lets you edit the built-in study capsules. Exams and past papers have no built-in data: add the real ones in their tabs. If you uploaded questions before this version, click Prepare questions once (needs Cloud Functions): it makes quizzes cheaper to run and lets phones download only what changed.', [
         Wrap(spacing: 8, runSpacing: 8, children: [
           PrimaryBtn('Copy ${questionBank.length} built-in questions', compact: true, fontSize: 13, onTap: busy ? null : () => _run('Questions copied ✓', () async {
                 await Backend.I.seedBuiltInQuestions();
+                await Backend.I.loadQuestions();
+              })),
+          SecondaryBtn('Prepare questions', compact: true, fontSize: 13, onTap: busy ? null : () => _run('Questions prepared ✓', () async {
+                await Backend.I.call('prepareQuestions');
+                await Backend.I.refreshQuestionStats();
                 await Backend.I.loadQuestions();
               })),
           SecondaryBtn('Copy built-in content', compact: true, fontSize: 13, onTap: busy ? null : () => _run('Content copied ✓', () async {

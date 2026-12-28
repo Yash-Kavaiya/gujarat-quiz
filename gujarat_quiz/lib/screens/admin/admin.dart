@@ -9,6 +9,7 @@ import '../../services/question_import.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/common.dart';
 import 'content_editors.dart';
+import 'reports.dart';
 
 /// Admin panel: sign in, bulk-upload questions (CSV / JSON), manage the question bank.
 /// Open on the web app at  /#/admin
@@ -52,14 +53,14 @@ class _AdminScreenState extends State<AdminScreen> {
                 ),
               const SizedBox(height: 16),
               Wrap(runSpacing: 8, children: [
-                for (final (i, l) in const ['Bulk upload', 'Question bank', 'Add one', 'Exams', 'Capsules', 'Papers', 'Server'].indexed)
+                for (final (i, l) in const ['Bulk upload', 'Question bank', 'Add one', 'Exams', 'Capsules', 'Papers', 'Reports', 'Server'].indexed)
                   Padding(padding: const EdgeInsets.only(right: 8), child: ChoicePill(l, tab == i, () => setState(() => tab = i))),
               ]),
               const SizedBox(height: 16),
               if (tab == 0) _BulkUpload(canWrite: canWrite),
               if (tab == 1) (canWrite ? const _QuestionBank() : _needAdmin(t)),
               if (tab == 2) _AddOne(canWrite: canWrite),
-              if (tab >= 3) (canWrite ? const [ExamsEditor(), CapsulesEditor(), PapersEditor(), ServerPanel()][tab - 3] : _needAdmin(t)),
+              if (tab >= 3) (canWrite ? const [ExamsEditor(), CapsulesEditor(), PapersEditor(), ReportsPanel(), ServerPanel()][tab - 3] : _needAdmin(t)),
             ]),
           ),
         ),
@@ -474,7 +475,7 @@ class _QuestionBankState extends State<_QuestionBank> {
       decoration: cardDeco(t),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
-          Expanded(child: Text('${total ?? docs!.length} questions in Firestore  ·  ${questionBank.length} built-in', style: F.sans(14, w: FontWeight.w700, c: t.ink))),
+          Expanded(child: Text('${total ?? docs!.length} live questions in Firestore  ·  ${questionBank.length} built-in', style: F.sans(14, w: FontWeight.w700, c: t.ink))),
           SecondaryBtn(compact: true, '↻ Refresh', fontSize: 12, pad: const EdgeInsets.symmetric(horizontal: 12, vertical: 8), onTap: _load),
           if (selected.isNotEmpty) ...[
             const SizedBox(width: 8),
