@@ -5,7 +5,7 @@ import { initializeApp as adminInit } from 'firebase-admin/app';
 import { getFirestore as adminDb } from 'firebase-admin/firestore';
 import { initializeApp } from 'firebase/app';
 import { getAuth, connectAuthEmulator, signInAnonymously } from 'firebase/auth';
-import { getFirestore, connectFirestoreEmulator, doc, setDoc, updateDoc, getDoc } from 'firebase/firestore';
+import { getFirestore, connectFirestoreEmulator, doc, setDoc, updateDoc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { getFunctions, connectFunctionsEmulator, httpsCallable } from 'firebase/functions';
 
 const PROJECT = 'demo-gq';
@@ -27,7 +27,7 @@ async function rejects(p, re) {
   try {
     await p;
   } catch (e) {
-    if (re && !re.test(String(e.message || e))) throw new Error(`wrong error: ${e.message}`);
+    if (re && !re.test(`${e.code ?? ""} ${e.message ?? e}`)) throw new Error(`wrong error: ${e.code} ${e.message}`);
     return;
   }
   throw new Error('expected rejection');
@@ -52,7 +52,7 @@ const batch = adb.batch();
 for (let i = 0; i < 40; i++) {
   const id = `q${i}`;
   answerKey[id] = 1;
-  batch.set(adb.collection('questions').doc(id), { q: `Question ${i}?`, opts: ['a', 'b', 'c', 'd'], answer: 1, topic: topics[i % topics.length], why: '', active: true });
+  batch.set(adb.collection('questions').doc(id), { q: `Question ${i}?`, opts: ['a', 'b', 'c', 'd'], answer: 1, topic: topics[i % topics.length], why: '', active: true, ...(i < 30 ? { rand: Math.random(), updatedAt: new Date() } : {}) });
 }
 batch.set(adb.collection('config').doc('app'), { serverEconomy: true });
 await batch.commit();
@@ -209,6 +209,76 @@ await step('admins can write questions and broadcast announcements', async () =>
   const r = await A.call('broadcast', { title: 'GSSSB notified', body: 'Apply by 5 Jan', kind: 'exam' });
   assert.ok(r.id);
   assert.equal((await getDoc(doc(B.db, 'announcements', r.id))).data().title, 'GSSSB notified');
+});
+
+console.log('Scaling & new features');
+await step('questions without `rand` are still picked, and prepareQuestions backfills them', async () => {
+  const r = await A.call('prepareQuestions');
+  assert.ok(r.updated >= 10, `updated ${r.updated}`);
+  const all = await adb.collection('questions').get();
+  assert.ok(all.docs.every((d) => typeof d.get('rand') === 'number' && d.get('updatedAt')));
+  assert.equal((await A.call('prepareQuestions')).updated, 0, 'idempotent');
+  await rejects(B.call('prepareQuestions'), /Admins only/);
+});
+await step('random picking: right count, no duplicates, only active, varies', async () => {
+  await adb.collection('questions').doc('q0').update({ active: false });
+  const sets = [];
+  for (let i = 0; i < 4; i++) {
+    const r = await A.call('spend', { item: 'practice:gpsc' });
+    assert.equal(r.questionIds.length, 10);
+    assert.equal(new Set(r.questionIds).size, 10);
+    assert.ok(!r.questionIds.includes('q0'));
+    sets.push([...r.questionIds].sort().join());
+  }
+  assert.ok(new Set(sets).size > 1, 'different quizzes');
+});
+await step('smart practice draws from the requested topics', async () => {
+  // answers keyed by question id: order can't shift, unanswered ones count as wrong
+  const p = await A.call('spend', { item: 'practice:gpsc' });
+  const [skipped, ...rest] = p.questionIds;
+  const g = await A.call('submitQuiz', { sessionId: p.sessionId, answers: Object.fromEntries(rest.reverse().map((id) => [id, answerKey[id] ?? 0])) });
+  assert.equal(g.correct, 9);
+  assert.deepEqual(g.wrongIds, [skipped]);
+  const r = await A.call('spend', { item: 'smart:polity,science' });
+  assert.equal(r.questionIds.length, 10);
+  const got = await Promise.all(r.questionIds.map((id) => adb.collection('questions').doc(id).get()));
+  // 10 questions exist across the two topics, all of them should be used first
+  assert.ok(got.filter((d) => ['polity', 'science'].includes(d.get('topic'))).length >= 9);
+  await rejects(A.call('spend', { item: 'smart:cricket' }), /Unknown item/);
+});
+await step('daily check-in pays once per day', async () => {
+  const before = (await adb.collection('wallets').doc(uidB).get()).get('coins');
+  const r = await B.call('claimDaily');
+  assert.equal(r.reward, 20);
+  assert.equal(r.wallet.coins, before + 20);
+  await rejects(B.call('claimDaily'), /Already claimed/);
+});
+await step('reports: players create their own, only admins read', async () => {
+  const rep = { uid: uidB, qid: 'q1', reason: 'wrong_answer', note: 'B is right', q: 'Question 1?', at: serverTimestamp() };
+  await setDoc(doc(B.db, 'reports', `${uidB}_q1`), rep);
+  await rejects(setDoc(doc(B.db, 'reports', `${uidA}_q1`), { ...rep, uid: uidA }), /permission/i);
+  await rejects(setDoc(doc(B.db, 'reports', `${uidB}_q2`), { ...rep, qid: 'q2', reason: 'spam' }), /permission/i);
+  await rejects(getDoc(doc(B.db, 'reports', `${uidB}_q1`)), /permission/i);
+  assert.equal((await getDoc(doc(A.db, 'reports', `${uidB}_q1`))).data().note, 'B is right');
+});
+await step('weekly top 3 paid exactly once; only admins, only finished weeks', async () => {
+  const wk = '2026-01-05';
+  const entries = adb.collection('leaderboard').doc(wk).collection('entries');
+  await entries.doc(uidB).set({ name: 'Bhavin', points: 300 });
+  await entries.doc(uidA).set({ name: 'Asha', points: 200 });
+  await entries.doc('guest').set({ name: 'No wallet', points: 100 });
+  const coins = async (u) => (await adb.collection('wallets').doc(u).get()).get('coins');
+  const [a0, b0] = [await coins(uidA), await coins(uidB)];
+  await rejects(B.call('closeWeekNow', { weekId: wk }), /Admins only/);
+  await rejects(A.call('closeWeekNow', { weekId: '2999-01-07' }), /finished weeks/);
+  const r = await A.call('closeWeekNow', { weekId: wk });
+  assert.deepEqual(r.winners.map((w) => w.prize), [5000, 5000, 0]);
+  assert.equal(await coins(uidA), a0 + 5000);
+  assert.equal(await coins(uidB), b0 + 5000);
+  assert.equal((await A.call('closeWeekNow', { weekId: wk })).alreadyClosed, true);
+  assert.equal(await coins(uidA), a0 + 5000, 'no double pay');
+  assert.equal((await getDoc(doc(B.db, 'leaderboard', wk))).data().winners[0].name, 'Bhavin');
+  await rejects(setDoc(doc(B.db, 'leaderboard', wk), { closed: false }), /permission/i);
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

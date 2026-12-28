@@ -13,7 +13,7 @@ Targets: **Android, iOS, Web** · Flutter 3.50 / Dart 3.14 · Material via `pack
 cd gujarat_quiz
 flutter pub get
 flutter run            # pick a device / emulator
-flutter test           # 17 unit tests: coins, streaks, freezes, scoring, SR deck, persistence, CSV/JSON importer
+flutter test           # 29 unit tests: coins, streaks, scoring, SR deck, persistence, importer, question index, limits
 flutter build apk      # Android
 flutter build ipa      # iOS (needs macOS + Xcode)
 flutter build web --no-web-resources-cdn
@@ -29,6 +29,9 @@ Every screen from the design, built in Flutter and wired to real app state. That
 | **Home** | Daily Challenge hero (once per day, 50-coin entry, 5,000 prize at 80%+), live accuracy / rank / quiz count, 8-tile quick actions, recommended cards, referral strip, "continue preparing" (based on your history), leaderboard countdown |
 | **Categories** | All 25 categories, search, Hot / Easy / Medium / Hard filters |
 | **Quiz** | 10 Qs × 30s timer ring, English + Gujarati prompt, answer reveal with explanation, **50/50 hint** (uses an owned hint, or 50 coins), skip, coin-pop animation, quit confirmation |
+| **Daily reward** | +20 coins once a day from Home, +100 extra on every 7th day in a row |
+| **Smart practice** | 10 questions from your weakest topics (40 coins, free with Pro), from Home or Analytics |
+| **Save / Report** | Under every revealed answer: save a question to revise later for free, or report a mistake to the admins |
 | **Results** | Regular results (score ring, avg time, earned coins, breakdown by topic) or the **Big Win** screen (coin burst, +5,000); full answer review sheet |
 | **Mock Test** | Entry gate (100 coins, free with Pro) → full paper by section, HH:MM:SS countdown (auto-submits at zero), mark for review, 8-column question palette, submit dialog with stats, +2 / −0.66 marking |
 | **Coin Shop** | 5 coin packs, Pro monthly / lifetime, hint and freeze bundles. Paid through **Google Play / App Store** with server-side receipt checks; restore purchases |
@@ -36,10 +39,10 @@ Every screen from the design, built in Flutter and wired to real app state. That
 | **Capsules** | 6 study capsules with TL;DR and key points, bookmark, share, "Quiz me" |
 | **1v1 Duel** | **Live duels against real friends**: create a room, share the code, they join; answers sync live through Firestore and the server pays the winner. Also free, unranked practice matches against a clearly labelled computer opponent |
 | **Analytics** | Predicted score out of 200 vs cutoff, accuracy trend chart (7d / 30d / All), topic mastery grid, "Focus next" (tap to practise) |
-| **Mistakes** | Spaced-repetition flashcards built from every wrong answer (Again 1 min / Good 3 days / Easy 9 days), bookmarked capsules |
+| **Mistakes** | Spaced-repetition flashcards built from every wrong answer (Again 1 min / Good 3 days / Easy 9 days), saved questions, bookmarked capsules |
 | **Exam Hub** | Live day countdowns, track / untrack exams, previous-year papers (free or 80 coins to unlock). Exams and papers can be edited in the admin panel |
 | **Inbox** | App events (wins, milestones, freezes used) plus admin announcements and push notifications; mark read / mark all, tap to open |
-| **Leaderboard** | Podium plus table; live weekly ranking from Firestore (points written by the server in server-economy mode) |
+| **Leaderboard** | Podium plus table; live weekly ranking from Firestore (points written by the server in server-economy mode). With the server on, the week's top 3 win 5,000 coins each and are shown as last week's winners |
 | **Profile** | Coin vault, inventory (hints / freezes / duel record / plan), menu, full transaction history |
 | **Settings** | Saffron / Indigo / Midnight (dark) themes, rename, **account & cloud sync** (email sign-up/sign-in), admin panel link, reset progress |
 | **Admin panel** | Admin sign-in · **bulk upload** from CSV / JSON (file picker or paste) with per-row validation, duplicate detection, error/valid/duplicate filters and a batched upload with a progress bar · question bank browser (search, topic filter, show/hide, multi-delete) · single-question form · copyable CSV template |
@@ -90,7 +93,10 @@ The app runs **offline until Firebase is connected**: `lib/firebase_options.dart
 ### Firestore data model
 | Path | Contents | Who can write |
 |---|---|---|
-| `questions/{id}` | `q, gu?, opts[], answer (0-based), topic, why, active, createdAt, createdBy` | admins only (rules check the shape) |
+| `questions/{id}` | `q, gu?, opts[], answer (0-based), topic, why, active, createdAt, createdBy`, `rand` (random number for picking), `updatedAt` (for syncing changes). Deleting leaves a small `deleted: true` marker so phones drop the question | admins only (rules check the shape) |
+| `stats/questions` | live question counts by topic and paper | admins |
+| `reports/{uid_questionId}` | a player's report about a question (one per player per question) | players create; admins read and delete |
+| `leaderboard/{week}` | last week's winners | server only |
 | `users/{uid}` | `state` (the full AppState JSON), `name`, `updatedAt` | the user |
 | `leaderboard/{week}/entries/{uid}` | `name, points, updatedAt` | the user, own entry only, points capped |
 | `admins/{uid}` | anything | nobody (set by hand in the console) |
@@ -139,6 +145,9 @@ Run `firebase init hosting:github` once and choose this repo. It creates the `FI
 | `verifyPurchase` | verifies Google Play / App Store purchases, credits each one once, and handles Pro renewals |
 | `broadcast` | admin announcement → every Inbox + push to the `all` topic |
 | `streakReminder` | 19:30 IST daily push to players whose streak breaks at midnight |
+| `claimDaily` | the daily reward |
+| `closeWeek` / `closeWeekNow` | Monday 00:10 IST: pays last week's top 3 once. Admins can also run it by hand with `closeWeekNow` |
+| `prepareQuestions` | admin: fills `rand` / `updatedAt` on older questions |
 
 **Turn it on**
 1. Upgrade the Firebase project to **Blaze** (pay as you go; small apps stay within the free tier).
@@ -150,9 +159,19 @@ Each player's device switches over on its next launch and gets a fresh server wa
 
 **Tests**
 - `cd functions && npm test`: unit tests for prices, grading, IST days and streak rules.
-- `npx --prefix functions/e2e firebase emulators:exec --project demo-gq --only auth,firestore,functions "node functions/e2e/e2e.mjs"`: 18 end-to-end checks against the local emulators covering wallet, spending, grading, replay protection, leaderboard, daily / mock, freezes, referrals, live duels and admin rules.
+- `npx --prefix functions/e2e firebase emulators:exec --project demo-gq --only auth,firestore,functions "node functions/e2e/e2e.mjs"`: 24 end-to-end checks against the local emulators covering wallet, spending, grading, replay protection, leaderboard, daily / mock, freezes, referrals, live duels, smart practice, daily reward, weekly prizes, reports and admin rules.
 
 CI runs both on every PR.
+
+## How it scales
+
+- **Questions download once.** After that a device reads only what changed since its last launch. With the server economy on, players don't download the bank at all; a quiz fetches just its own questions.
+- **Server picking reads only what it needs.** Each question has a random `rand` number and the server reads small random windows instead of the whole bank.
+- **Progress stays small.** Old history is folded into totals, so `users/{uid}` stays well under Firestore's 1 MB limit, and it is saved only when something changed.
+- **Leaderboard** results are reused for a minute. **Streak reminders** query only the players at risk, in pages of 300.
+- **Old quiz sessions and duels** are deleted by Firestore TTL on `expireAt` (2 and 30 days).
+
+**Upgrading an existing project:** deploy functions, rules and indexes, then click **Admin → Server → Prepare questions** once. It adds `rand` and `updatedAt` to questions uploaded by older versions. Quizzes still work before you do this, just less efficiently.
 
 ## Payments (Google Play / App Store)
 
@@ -186,7 +205,8 @@ Prices shown in the shop come from the store. Until a product exists in the stor
 | **Exams** | Exam calendar shown in the Exam hub |
 | **Capsules** | Study notes |
 | **Papers** | Previous-year papers (year, title, free / paid) |
-| **Server** | Copy built-in data to Firestore, server-economy switch, send announcement |
+| **Reports** | Questions players reported, grouped by question: hide the question or dismiss the reports |
+| **Server** | Prepare questions, copy built-in data to Firestore, server-economy switch, send announcement |
 
 Until a collection has documents, the app shows its built-in content.
 
@@ -203,4 +223,4 @@ cd gujarat_quiz
 flutter build web --release --no-web-resources-cdn --dart-define=USE_EMULATORS=true
 firebase emulators:start --only auth,firestore,functions,hosting   # needs Java 21
 ```
-Open http://localhost:5000. Accounts and data live only in the emulators; verification and reset links appear at http://127.0.0.1:9099/emulator/v1/projects/<project>/oobCodes.
+Open http://localhost:5000. Accounts and data live only in the emulators (these builds use a fake API key, so they cannot touch the live project). On the web, reloading signs you out in an emulator build; that doesn't happen with the live project. Verification and reset links appear at http://127.0.0.1:9099/emulator/v1/projects/<project>/oobCodes.

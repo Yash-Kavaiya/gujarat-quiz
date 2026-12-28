@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/content.dart';
 import '../data/questions.dart';
@@ -50,7 +53,17 @@ class Backend extends ChangeNotifier {
 
   Future<void> init() async {
     try {
-      await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+      // On the web, Firebase checks a saved session during initializeApp, before the emulator is
+      // set, and then ignores useAuthEmulator. The fake key makes the live project refuse such calls,
+      // so an emulator build can never create accounts there.
+      final options = DefaultFirebaseOptions.currentPlatform;
+      await Firebase.initializeApp(options: useEmulators ? options.copyWith(apiKey: 'emulator-only') : options);
+      // Keep the question bank on disk (the web has to opt in), with room for a large bank:
+      // the default limit is 40 MB.
+      _db.settings = const Settings(
+        persistenceEnabled: true, cacheSizeBytes: 100 * 1024 * 1024,
+        webPersistentTabManager: WebPersistentMultipleTabManager(),
+      );
       if (useEmulators) {
         // Local testing only: flutter run/build --dart-define=USE_EMULATORS=true
         await _auth.useAuthEmulator('localhost', 9099);
@@ -162,6 +175,7 @@ class Backend extends ChangeNotifier {
     _requireAdmin();
     final ref = id == null ? _db.collection(collection).doc() : _db.collection(collection).doc(id);
     await ref.set({...data, 'updatedAt': FieldValue.serverTimestamp()}, SetOptions(merge: false));
+    if (collection == 'papers') await refreshQuestionStats();
     return ref.id;
   }
 
@@ -175,6 +189,7 @@ class Backend extends ChangeNotifier {
     await _db.collection('config').doc('app').set({'serverEconomy': on}, SetOptions(merge: true));
     serverEconomy = on;
     _listenWallet();
+    unawaited(loadQuestions());
     notifyListeners();
   }
 
@@ -189,13 +204,35 @@ class Backend extends ChangeNotifier {
         b.set(_db.collection('questions').doc(q.id), {
           'q': q.q, if (q.gu != null) 'gu': q.gu, 'opts': q.opts, 'answer': q.answer,
           'topic': q.topic, 'why': q.why, 'active': true, 'builtIn': true,
+          ..._questionMeta(),
           'createdAt': FieldValue.serverTimestamp(), 'createdBy': user!.uid,
         });
         n++;
       }
       await b.commit();
     }
+    await refreshQuestionStats();
     return n;
+  }
+
+  /// `rand`: lets the server pick random questions by reading only the ones it needs.
+  /// `updatedAt`: lets phones download only what changed. Every write to a question sets it.
+  Map<String, dynamic> _questionMeta() => {'rand': Random().nextDouble(), 'updatedAt': FieldValue.serverTimestamp()};
+
+  /// Publishes live question counts per topic (one aggregate query each) for all players.
+  Future<void> refreshQuestionStats() async {
+    _requireAdmin();
+    final live = _db.collection('questions').where('active', isEqualTo: true);
+    final counts = await Future.wait([
+      for (final t in topicLabels.keys) live.where('topic', isEqualTo: t).count().get().then((c) => MapEntry(t, c.count ?? 0)),
+    ]);
+    final keys = [for (final d in (await _db.collection('papers').get()).docs) Paper.fromMap(d.data()).key];
+    final perPaper = await Future.wait([
+      for (final k in keys) live.where('paper', isEqualTo: k).count().get().then((c) => MapEntry(k, c.count ?? 0)),
+    ]);
+    await _db.collection('stats').doc('questions').set({
+      'topics': Map.fromEntries(counts), 'papers': Map.fromEntries(perPaper), 'updatedAt': FieldValue.serverTimestamp(),
+    });
   }
 
   /// Loads admin-managed exams, capsules and papers (falls back to built-in content).
@@ -294,6 +331,7 @@ class Backend extends ChangeNotifier {
     await refreshAdmin();
     await loadConfig();
     _listenWallet();
+    unawaited(loadQuestions());
     notifyListeners();
   }
 
@@ -385,19 +423,148 @@ class Backend extends ChangeNotifier {
   }
 
   // ─── Questions ──────────────────────────────────────────────
-  /// Loads active questions into [remoteQuestions]. Returns how many were loaded.
+  static const _syncKey = 'gq_questions_sync'; // {at: ms, n: count}
+
+  /// Brings the question bank up to date and returns how many Firestore questions are loaded.
+  ///
+  /// Server-economy mode: the server picks each quiz, so players load only the per-topic
+  /// counts here (1 read) and [ensureQuestions] fetches each quiz's questions.
+  /// Otherwise (and for admins, who need it for duplicate checks): the bank is downloaded once, kept in Firestore's on-disk cache, and later
+  /// launches fetch only the questions changed since the last sync.
   Future<int> loadQuestions() async {
     if (!ready || user == null) return 0;
     try {
-      final snap = await _db.collection('questions').where('active', isEqualTo: true).limit(10000).get();
-      final qs = snap.docs.map((d) => questionFromMap(d.id, d.data())).whereType<Question>().toList();
-      remoteQuestions
-        ..clear()
-        ..addAll(qs);
-      return qs.length;
+      if (serverEconomy && !isAdmin) {
+        final d = await _db.collection('stats').doc('questions').get();
+        Map<String, int>? ints(Object? m) => m is Map ? m.map((k, v) => MapEntry('$k', (v as num).toInt())) : null;
+        remoteTopicCounts = ints(d.data()?['topics']);
+        remotePaperCounts = ints(d.data()?['papers']);
+        notifyListeners();
+        // No counts published yet (an admin hasn't run "Prepare questions"): full sync below.
+        if (remoteTopicCounts != null && remotePaperCounts != null) return 0;
+      }
+      remoteTopicCounts = remotePaperCounts = null;
+      final col = _db.collection('questions');
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_syncKey);
+      final sync = saved == null ? null : jsonDecode(saved) as Map<String, dynamic>;
+
+      List<QueryDocumentSnapshot<Map<String, dynamic>>>? cached;
+      if (sync != null) {
+        try {
+          cached = (await col.where('active', isEqualTo: true).get(const GetOptions(source: Source.cache))).docs;
+        } catch (_) {}
+        // The OS or the cache limit may have dropped documents: start over if so.
+        if (cached != null && cached.length < (sync['n'] as int)) cached = null;
+      }
+      var latest = 0;
+      if (cached != null) {
+        _applyQuestionDocs(cached, reset: true);
+        notifyListeners(); // playable right away, even offline
+        latest = sync!['at'] as int;
+        final changed = await col
+            .where('updatedAt', isGreaterThan: Timestamp.fromMicrosecondsSinceEpoch(latest))
+            .get(const GetOptions(source: Source.server));
+        latest = max(latest, _applyQuestionDocs(changed.docs));
+        debugPrint('questions: ${cached.length} from cache, ${changed.docs.length} changed');
+      } else {
+        final full = await col.where('active', isEqualTo: true).get(const GetOptions(source: Source.server));
+        latest = _applyQuestionDocs(full.docs, reset: true);
+      }
+      final n = _loaded.length;
+      if (latest > 0) await prefs.setString(_syncKey, jsonEncode({'at': latest, 'n': n}));
+      notifyListeners();
+      return n;
     } catch (e) {
       debugPrint('loadQuestions failed: $e');
       return 0;
+    }
+  }
+
+  final Set<String> _loaded = {};
+
+  /// Applies question docs to the in-memory bank; returns the newest `updatedAt` (µs).
+  int _applyQuestionDocs(Iterable<DocumentSnapshot<Map<String, dynamic>>> docs, {bool reset = false}) {
+    if (reset) _loaded.clear();
+    final up = <Question>[], gone = <String>[];
+    var latest = 0;
+    for (final d in docs) {
+      final m = d.data();
+      if (m == null) continue;
+      final at = m['updatedAt'];
+      if (at is Timestamp) latest = max(latest, at.microsecondsSinceEpoch);
+      final q = m['active'] == true ? questionFromMap(d.id, m) : null;
+      if (q == null) {
+        if (m['active'] != true) gone.add(d.id);
+        _loaded.remove(d.id);
+      } else {
+        up.add(q);
+        _loaded.add(d.id);
+      }
+    }
+    applyQuestions(upserts: up, removed: gone, reset: reset);
+    return latest;
+  }
+
+  /// Makes sure these questions are in memory. Looks in the on-disk cache first and asks the
+  /// server only for the rest; ids the server doesn't have are marked as gone.
+  Future<void> ensureQuestions(Iterable<String> ids) async {
+    if (!ready || user == null) return;
+    List<String> need() => ids.toSet().where((id) => qByIdOrNull(id) == null && !questionGone(id)).toList();
+    Future<void> fetch(List<String> want, Source source) async {
+      final pages = await Future.wait([
+        for (var i = 0; i < want.length; i += 30)
+          _db.collection('questions').where(FieldPath.documentId, whereIn: want.sublist(i, min(i + 30, want.length))).get(GetOptions(source: source)),
+      ]);
+      _applyQuestionDocs([for (final p in pages) ...p.docs]);
+    }
+
+    if (need().isEmpty) return;
+    try {
+      await fetch(need(), Source.cache);
+    } catch (_) {}
+    try {
+      final rest = need();
+      if (rest.isNotEmpty) {
+        await fetch(rest, Source.server);
+        applyQuestions(removed: need());
+      }
+    } catch (e) {
+      debugPrint('ensureQuestions: $e');
+    }
+    notifyListeners();
+  }
+
+  // ─── Reports ────────────────────────────────────────────────
+  /// Flags a question for the admins. One report per player and question.
+  Future<void> reportQuestion(Question q, String reason, String note) async {
+    if (!ready || user == null) throw const ServerError('You need to be online to report a question.');
+    final uid = user!.uid;
+    try {
+      await _db.collection('reports').doc('${uid}_${q.id}').set({
+        'uid': uid, 'qid': q.id, 'reason': reason, 'note': note.length > 500 ? note.substring(0, 500) : note,
+        'q': q.q, 'at': FieldValue.serverTimestamp(),
+      });
+    } on FirebaseException catch (e) {
+      // A second report is an update, which the rules refuse.
+      throw ServerError(e.code == 'permission-denied' ? 'You have already reported this question. Thank you!' : 'Couldn\'t send the report. Try again.');
+    }
+  }
+
+  Future<List<(String, Map<String, dynamic>)>> listReports() async {
+    _requireAdmin();
+    final s = await _db.collection('reports').orderBy('at', descending: true).limit(300).get();
+    return s.docs.map((d) => (d.id, d.data())).toList();
+  }
+
+  Future<void> dismissReports(List<String> ids) async {
+    _requireAdmin();
+    for (var i = 0; i < ids.length; i += 400) {
+      final b = _db.batch();
+      for (final id in ids.skip(i).take(400)) {
+        b.delete(_db.collection('reports').doc(id));
+      }
+      await b.commit();
     }
   }
 
@@ -410,6 +577,7 @@ class Backend extends ChangeNotifier {
       for (final m in items.skip(i).take(400)) {
         batch.set(_db.collection('questions').doc(), {
           ...m,
+          ..._questionMeta(),
           'createdAt': FieldValue.serverTimestamp(),
           'createdBy': user!.uid,
         });
@@ -418,6 +586,7 @@ class Backend extends ChangeNotifier {
       done = (i + 400).clamp(0, items.length);
       onProgress?.call(done);
     }
+    await refreshQuestionStats();
     await loadQuestions();
     return done;
   }
@@ -425,34 +594,50 @@ class Backend extends ChangeNotifier {
   Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>> listQuestions({int limit = 200}) async {
     _requireAdmin();
     final snap = await _db.collection('questions').orderBy('createdAt', descending: true).limit(limit).get();
-    return snap.docs;
+    return snap.docs.where((d) => d.data()['deleted'] != true).toList();
   }
 
   Future<int> countQuestions() async {
     if (!ready) return 0;
-    final agg = await _db.collection('questions').count().get();
+    final agg = await _db.collection('questions').where('active', isEqualTo: true).count().get();
     return agg.count ?? 0;
   }
 
   Future<void> setQuestionActive(String id, bool active) async {
     _requireAdmin();
-    await _db.collection('questions').doc(id).update({'active': active});
+    if (!active) await _expectFewer(1);
+    await _db.collection('questions').doc(id).update({'active': active, 'updatedAt': FieldValue.serverTimestamp()});
+    await refreshQuestionStats();
+    await loadQuestions();
   }
 
   Future<void> updateQuestion(String id, Map<String, dynamic> data) async {
     _requireAdmin();
-    await _db.collection('questions').doc(id).update(data);
+    await _db.collection('questions').doc(id).update({...data, 'updatedAt': FieldValue.serverTimestamp()});
   }
 
+  /// Marks questions as deleted. The documents stay as tombstones so phones that already
+  /// downloaded them find out and drop them; they no longer appear anywhere.
   Future<void> deleteQuestions(List<String> ids) async {
     _requireAdmin();
     for (var i = 0; i < ids.length; i += 400) {
       final b = _db.batch();
       for (final id in ids.skip(i).take(400)) {
-        b.delete(_db.collection('questions').doc(id));
+        b.update(_db.collection('questions').doc(id), {'active': false, 'deleted': true, 'updatedAt': FieldValue.serverTimestamp()});
       }
       await b.commit();
     }
+    await _expectFewer(ids.length);
+    await refreshQuestionStats();
+  }
+
+  /// This device just hid questions itself, so its cache holds fewer than at the last sync.
+  Future<void> _expectFewer(int k) async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_syncKey);
+    if (saved == null) return;
+    final m = jsonDecode(saved) as Map<String, dynamic>;
+    await prefs.setString(_syncKey, jsonEncode({...m, 'n': max(0, (m['n'] as int) - k)}));
   }
 
   void _requireAdmin() {
@@ -463,6 +648,7 @@ class Backend extends ChangeNotifier {
   // ─── User progress sync ─────────────────────────────────────
   Timer? _saveDebounce;
   Future<void> Function()? _pendingSave;
+  String? _lastSynced; // uid + JSON of the last successful write
 
   /// Writes any debounced save right away (before sign-out).
   Future<void> flushSave() async {
@@ -476,6 +662,11 @@ class Backend extends ChangeNotifier {
     if (!ready || user == null) return;
     _saveDebounce?.cancel();
     final uidAtSave = user!.uid;
+    final fingerprint = '$uidAtSave|$weekId|$weeklyPoints|${jsonEncode(state)}';
+    if (fingerprint == _lastSynced) {
+      _pendingSave = null;
+      return; // nothing changed since the last write
+    }
     _pendingSave = () async {
       final uid = user?.uid;
       // Never write one account's progress into another account.
@@ -492,12 +683,14 @@ class Backend extends ChangeNotifier {
             'points': weeklyPoints,
             'updatedAt': FieldValue.serverTimestamp(),
           });
+          invalidateLeaderboard();
         }
+        _lastSynced = fingerprint;
       } catch (e) {
         debugPrint('sync failed: $e');
       }
     };
-    _saveDebounce = Timer(const Duration(seconds: 2), () => flushSave());
+    _saveDebounce = Timer(const Duration(seconds: 5), () => flushSave());
   }
 
   Future<Map<String, dynamic>?> loadUserState() async {
@@ -515,7 +708,39 @@ class Backend extends ChangeNotifier {
   // ─── Leaderboard ────────────────────────────────────────────
   /// This week's real leaderboard: top 50 entries plus the signed-in player's own
   /// points and rank (null when they haven't scored this week). Null if offline.
-  Future<WeeklyBoard?> weeklyLeaderboard(String weekId) async {
+  ///
+  /// Shared by Home and Compete and cached for a minute, so screen rebuilds don't re-query.
+  Future<WeeklyBoard?> weeklyLeaderboard(String weekId) {
+    final key = '${user?.uid}|$weekId';
+    if (_board != null && _boardKey == key && DateTime.now().difference(_boardAt) < const Duration(minutes: 1)) return _board!;
+    _boardKey = key;
+    _boardAt = DateTime.now();
+    return _board = _fetchLeaderboard(weekId);
+  }
+
+  Future<WeeklyBoard?>? _board;
+  String _boardKey = '';
+  DateTime _boardAt = DateTime(0);
+
+  void invalidateLeaderboard() {
+    _board = null;
+    notifyListeners();
+  }
+
+  final _winners = <String, Future<List<Map<String, dynamic>>>>{};
+
+  /// Top 3 of a finished week (empty until the weekly close has run).
+  Future<List<Map<String, dynamic>>> weekWinners(String weekId) => _winners[weekId] ??= () async {
+        if (!ready || user == null) return <Map<String, dynamic>>[];
+        try {
+          final d = await _db.collection('leaderboard').doc(weekId).get();
+          return [for (final w in (d.data()?['winners'] as List? ?? const [])) Map<String, dynamic>.from(w as Map)];
+        } catch (_) {
+          return <Map<String, dynamic>>[];
+        }
+      }();
+
+  Future<WeeklyBoard?> _fetchLeaderboard(String weekId) async {
     if (!ready || user == null) return null;
     try {
       final uid = user!.uid;

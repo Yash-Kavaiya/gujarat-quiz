@@ -139,6 +139,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
         child: Column(children: [
+          if (app.smartTopics.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: SizedBox(width: double.infinity, child: PrimaryBtn('Practise my weakest topics →', onTap: () => startSmart(context))),
+            ),
           for (final e in weakest.where((e) => e.value < 75).take(3))
             Padding(
               padding: const EdgeInsets.only(bottom: 8),

@@ -91,7 +91,15 @@ class _LiveDuelScreenState extends State<LiveDuelScreen> {
     final wasWaiting = status == 'waiting';
     doc = d;
     if (qs.isEmpty && d['questionIds'] is List) {
-      qs = await resolveQuestions(List<String>.from(d['questionIds'])) ?? [];
+      final ids = List<String>.from(d['questionIds']);
+      final loaded = await resolveQuestions(ids) ?? [];
+      if (!mounted) return;
+      if (loaded.length != ids.length) {
+        // Both players must see the same questions in the same places.
+        setState(() => error = 'Couldn\'t load this match\'s questions. Check your connection and join again.');
+        return;
+      }
+      qs = loaded;
     }
     if (d['status'] == 'done' && d['result'] != null) result = Map<String, dynamic>.from(d['result']);
     if (wasWaiting && d['status'] == 'active') _startQ();

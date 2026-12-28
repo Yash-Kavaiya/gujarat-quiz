@@ -43,6 +43,8 @@ Future<void> main() async {
     if (msg != null && ctx != null) ctx.toast(msg);
   });
   unawaited(PurchaseService.I.init());
+  // Save progress before the app goes to the background.
+  AppLifecycleListener(onHide: () => unawaited(Backend.I.flushSave()));
   runApp(MultiProvider(providers: [
     ChangeNotifierProvider.value(value: app),
     ChangeNotifierProvider.value(value: Backend.I),

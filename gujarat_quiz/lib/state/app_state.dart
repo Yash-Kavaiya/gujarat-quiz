@@ -21,9 +21,19 @@ class Econ {
   static const duelStake = 100;
   static const perCorrect = 30;
   static const perfectBonus = 200;
+  static const smartCost = 40;
+  static const checkinReward = 20;
+  static const checkinWeekBonus = 100;
+  static const weeklyPrize = 5000;
   static const winThreshold = 80; // % score to win the big prize
   static const referralMonthlyCap = 10;
   static const milestones = {7: 100, 14: 300, 30: 1000, 100: 5000};
+}
+
+/// Limits on what is kept per player, so the synced document stays small (Firestore's
+/// maximum is 1 MB) however long someone plays. Older quizzes are folded into totals.
+class Keep {
+  static const history = 300, txns = 100, mistakes = 1000, saved = 500, days = 400, notices = 200;
 }
 
 class Txn {
@@ -127,6 +137,11 @@ class AppState extends ChangeNotifier {
   // Learning
   List<QuizRecord> history = [];
   List<MistakeCard> mistakes = [];
+  Set<String> savedQuestions = {};
+  int archivedQuizzes = 0; // quizzes older than the kept history…
+  Map<String, List<int>> archivedTopics = {}; // …and their [correct, total] per topic
+  String? checkinDay; // last daily reward
+  int checkinStreak = 0;
   Set<String> bookmarkedCapsules = {};
   Set<String> trackedExams = {'gpsc', 'gsssb'};
   Set<String> unlockedPapers = {};
@@ -157,6 +172,8 @@ class AppState extends ChangeNotifier {
     if (w['milestones'] is List) claimedMilestones = Set<int>.from((w['milestones'] as List).map((e) => (e as num).toInt()));
     if (w['papers'] is List) unlockedPapers = Set<String>.from(w['papers']);
     if (w['dailyDay'] is String) lastDailyDay = w['dailyDay'];
+    if (w.containsKey('checkinDay')) checkinDay = w['checkinDay'] as String?;
+    checkinStreak = i(w['checkinStreak'], checkinStreak);
     elo = i(w['elo'], elo);
     duelWins = i(w['duelW'], duelWins);
     duelLosses = i(w['duelL'], duelLosses);
@@ -206,7 +223,29 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _trim() {
+    while (history.length > Keep.history) {
+      final r = history.removeAt(0);
+      archivedQuizzes++;
+      r.topics.forEach((k, v) {
+        final a = archivedTopics.putIfAbsent(k, () => [0, 0]);
+        a[0] += v[0];
+        a[1] += v[1];
+      });
+    }
+    if (txns.length > Keep.txns) txns = txns.sublist(0, Keep.txns);
+    if (mistakes.length > Keep.mistakes) {
+      // Drop the cards scheduled furthest ahead: those are the best learned.
+      mistakes = ([...mistakes]..sort((a, b) => a.due.compareTo(b.due))).sublist(0, Keep.mistakes);
+    }
+    Set<String> newest(Set<String> days) => days.length <= Keep.days ? days : ((days.toList()..sort()).reversed.take(Keep.days).toSet());
+    playedDays = newest(playedDays);
+    frozenDays = newest(frozenDays);
+    if (seenNotices.length > Keep.notices) seenNotices = seenNotices.skip(seenNotices.length - Keep.notices).toSet();
+  }
+
   void _save() {
+    _trim();
     final j = _toJson();
     _prefs?.setString(_key, jsonEncode(j));
     if (onboarded) Backend.I.saveUserState(j, name: name, weeklyPoints: weeklyPoints, weekId: weekId(clock()));
@@ -242,6 +281,9 @@ class AppState extends ChangeNotifier {
         'milestones': claimedMilestones.toList(),
         'history': history.map((x) => x.toJson()).toList(),
         'mistakes': mistakes.map((x) => x.toJson()).toList(),
+        'saved': savedQuestions.toList(),
+        'archQuizzes': archivedQuizzes, 'archTopics': archivedTopics,
+        'checkinDay': checkinDay, 'checkinStreak': checkinStreak,
         'bookmarks': bookmarkedCapsules.toList(),
         'tracked': trackedExams.toList(),
         'papers': unlockedPapers.toList(),
@@ -270,6 +312,11 @@ class AppState extends ChangeNotifier {
     claimedMilestones = Set<int>.from(j['milestones'] ?? []);
     history = ((j['history'] ?? []) as List).map((x) => QuizRecord.fromJson(x)).toList();
     mistakes = ((j['mistakes'] ?? []) as List).map((x) => MistakeCard.fromJson(x)).toList();
+    savedQuestions = Set<String>.from(j['saved'] ?? []);
+    archivedQuizzes = j['archQuizzes'] ?? 0;
+    archivedTopics = ((j['archTopics'] ?? {}) as Map).map((k, v) => MapEntry('$k', List<int>.from(v)));
+    checkinDay = j['checkinDay'];
+    checkinStreak = j['checkinStreak'] ?? 0;
     bookmarkedCapsules = Set<String>.from(j['bookmarks'] ?? []);
     trackedExams = Set<String>.from(j['tracked'] ?? trackedExams);
     unlockedPapers = Set<String>.from(j['papers'] ?? []);
@@ -511,6 +558,33 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
+  // ─── Daily reward ────────────────────────────────────────────
+  /// The server counts days in Indian time, so the wallet view uses the same.
+  String get _checkinToday => server ? dayKey(clock().toUtc().add(const Duration(hours: 5, minutes: 30))) : dayKey(clock());
+  bool get canCheckin => checkinDay != _checkinToday;
+
+  /// Check-ins in a row if the reward is claimed now.
+  int get nextCheckinStreak {
+    final t = DateTime.parse('${_checkinToday}T12:00:00');
+    return checkinDay == dayKey(t.subtract(const Duration(days: 1))) ? checkinStreak + 1 : 1;
+  }
+
+  int get nextCheckinReward => Econ.checkinReward + (nextCheckinStreak % 7 == 0 ? Econ.checkinWeekBonus : 0);
+
+  /// Claims today's reward. Returns the coins earned; throws [ServerError] if refused.
+  Future<int> claimDaily() async {
+    if (!canCheckin) return 0;
+    if (server) {
+      final r = await Backend.I.call('claimDaily');
+      return (r['reward'] as num).toInt();
+    }
+    final reward = nextCheckinReward;
+    checkinStreak = nextCheckinStreak;
+    checkinDay = _checkinToday;
+    earn(reward, reward > Econ.checkinReward ? 'Daily reward · day $checkinStreak bonus' : 'Daily reward');
+    return reward;
+  }
+
   // ─── Quiz lifecycle ──────────────────────────────────────────
   bool get dailyDoneToday => lastDailyDay == dayKey(clock());
 
@@ -548,7 +622,13 @@ class AppState extends ChangeNotifier {
     String? sessionId,
   }) async {
     if (server && sessionId != null) {
-      final r = await Backend.I.call('submitQuiz', {'sessionId': sessionId, 'choices': choices, 'secs': totalSecs});
+      final r = await Backend.I.call('submitQuiz', {
+        'sessionId': sessionId,
+        // Keyed by question id, so a question that failed to load can't shift the others.
+        'answers': {for (var i = 0; i < questions.length; i++) questions[i].id: i < choices.length ? choices[i] : null},
+        'choices': choices,
+        'secs': totalSecs,
+      });
       for (final id in List<String>.from(r['wrongIds'] ?? const [])) {
         recordWrong(id);
       }
@@ -582,6 +662,12 @@ class AppState extends ChangeNotifier {
     }
     final total = questions.length;
     final score = total == 0 ? 0 : (correct * 100 / total).round();
+    if (kind == 'review') {
+      // Free revision (saved questions): updates the mistakes deck, nothing else.
+      _commit();
+      return QuizOutcome(catId: catId, kind: kind, correct: correct, total: total, score: score,
+          earned: 0, won: false, topics: topics, avgSecs: total == 0 ? 0 : (totalSecs / total).round());
+    }
     final bigPrize = (kind == 'daily' || kind == 'mock') && score >= Econ.winThreshold;
     final earned = bigPrize
         ? Econ.bigWin
@@ -609,7 +695,7 @@ class AppState extends ChangeNotifier {
   // ─── Mistakes (spaced repetition) ────────────────────────────
   List<MistakeCard> get dueMistakes {
     final now = clock();
-    final d = mistakes.where((m) => !m.due.isAfter(now) && qByIdOrNull(m.qid) != null).toList()..sort((a, b) => a.due.compareTo(b.due));
+    final d = mistakes.where((m) => !m.due.isAfter(now) && !questionGone(m.qid)).toList()..sort((a, b) => a.due.compareTo(b.due));
     return d;
   }
 
@@ -623,6 +709,16 @@ class AppState extends ChangeNotifier {
   void toggleBookmark(String capsuleId) {
     bookmarkedCapsules.contains(capsuleId) ? bookmarkedCapsules.remove(capsuleId) : bookmarkedCapsules.add(capsuleId);
     _commit();
+  }
+
+  /// Saves a question for later (or removes it). Returns false when the list is full.
+  bool toggleSaved(String qid) {
+    if (!savedQuestions.remove(qid)) {
+      if (savedQuestions.length >= Keep.saved) return false;
+      savedQuestions.add(qid);
+    }
+    _commit();
+    return true;
   }
 
   void toggleTrack(String examId) {
@@ -676,12 +772,35 @@ class AppState extends ChangeNotifier {
   }
 
   // ─── Derived stats ───────────────────────────────────────────
-  int get quizzesTaken => history.length;
+  int get quizzesTaken => archivedQuizzes + history.length;
+
+  /// Lifetime [correct, total] per topic, including quizzes no longer in [history].
+  Map<String, List<int>> get _topicTotals {
+    final agg = {for (final e in archivedTopics.entries) e.key: [...e.value]};
+    for (final r in history) {
+      r.topics.forEach((k, v) {
+        final a = agg.putIfAbsent(k, () => [0, 0]);
+        a[0] += v[0];
+        a[1] += v[1];
+      });
+    }
+    return agg;
+  }
 
   int get accuracy {
-    final t = history.fold<int>(0, (a, r) => a + r.total);
-    if (t == 0) return 0;
-    return (history.fold<int>(0, (a, r) => a + r.correct) * 100 / t).round();
+    var c = 0, t = 0;
+    for (final v in _topicTotals.values) {
+      c += v[0];
+      t += v[1];
+    }
+    return t == 0 ? 0 : (c * 100 / t).round();
+  }
+
+  /// Up to three weakest topics (under 75%, at least 3 questions answered), weakest first.
+  List<String> get smartTopics {
+    final weak = _topicTotals.entries.where((e) => e.value[1] >= 3 && e.value[0] / e.value[1] < 0.75).toList()
+      ..sort((a, b) => (a.value[0] / a.value[1]).compareTo(b.value[0] / b.value[1]));
+    return weak.take(3).map((e) => e.key).toList();
   }
 
   /// Accuracy change: last 5 quizzes vs. the earlier ones.
@@ -696,17 +815,8 @@ class AppState extends ChangeNotifier {
     return acc(recent) - acc(older);
   }
 
-  Map<String, int> get topicMastery {
-    final agg = <String, List<int>>{};
-    for (final r in history) {
-      r.topics.forEach((k, v) {
-        final a = agg.putIfAbsent(k, () => [0, 0]);
-        a[0] += v[0];
-        a[1] += v[1];
-      });
-    }
-    return agg.map((k, v) => MapEntry(k, v[1] == 0 ? 0 : (v[0] * 100 / v[1]).round()));
-  }
+  Map<String, int> get topicMastery =>
+      _topicTotals.map((k, v) => MapEntry(k, v[1] == 0 ? 0 : (v[0] * 100 / v[1]).round()));
 
   /// Rolling accuracy series for the chart.
   List<int> accuracySeries(String range) {
@@ -715,6 +825,12 @@ class AppState extends ChangeNotifier {
     if (range == '7d') rs = history.where((r) => now.difference(r.at).inDays < 7);
     if (range == '30d') rs = history.where((r) => now.difference(r.at).inDays < 30);
     var c = 0, t = 0;
+    if (range == 'All') {
+      for (final v in archivedTopics.values) {
+        c += v[0];
+        t += v[1];
+      }
+    }
     final out = <int>[];
     for (final r in rs) {
       c += r.correct;

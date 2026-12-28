@@ -29,6 +29,38 @@
       ]
     },
     {
+      "collectionGroup": "questions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "active",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "rand",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "questions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "active",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "topic",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "rand",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "duels",
       "queryScope": "COLLECTION",
       "fields": [
@@ -43,5 +75,63 @@
       ]
     }
   ],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    {
+      "collectionGroup": "users",
+      "fieldPath": "state",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "users",
+      "fieldPath": "fcmTokens",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "questions",
+      "fieldPath": "q",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "questions",
+      "fieldPath": "gu",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "questions",
+      "fieldPath": "why",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "questions",
+      "fieldPath": "opts",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "sessions",
+      "fieldPath": "questionIds",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "duels",
+      "fieldPath": "questionIds",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "duels",
+      "fieldPath": "answers",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "sessions",
+      "fieldPath": "expireAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "duels",
+      "fieldPath": "expireAt",
+      "ttl": true,
+      "indexes": []
+    }
+  ]
 }

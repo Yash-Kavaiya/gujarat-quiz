@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ECON, addDays, grade, istDay, istWeekId, leaderboardPoints, playDay, priceFor, reward, freezesThisWeek, makeCode } from '../economy';
+import { ECON, addDays, checkin, previousWeekId, grade, istDay, istWeekId, leaderboardPoints, playDay, priceFor, reward, freezesThisWeek, makeCode } from '../economy';
 
 const key = { a: { answer: 1, topic: 'polity' }, b: { answer: 0, topic: 'history' }, c: { answer: 2, topic: 'polity' } };
 
@@ -65,4 +65,22 @@ test('freeze weekly limit and codes', () => {
   assert.equal(freezesThisWeek(['2026-12-07', '2026-12-09', '2026-12-01'], new Date('2026-12-10T06:00:00Z')), 2);
   const c = makeCode();
   assert.match(c, /^[A-HJ-NP-Z2-9]{6}$/);
+});
+
+test('smart practice validates topics', () => {
+  assert.deepEqual(priceFor('smart:polity,history,polity', { pro: false, hints: 0 })?.topics, ['polity', 'history']);
+  assert.equal(priceFor('smart:polity', { pro: false, hints: 0 })?.cost, ECON.smartCost);
+  assert.equal(priceFor('smart:cricket', { pro: false, hints: 0 }), null);
+  assert.equal(priceFor('smart:', { pro: false, hints: 0 }), null);
+});
+
+test('daily check-in: once a day, bonus every 7th consecutive day', () => {
+  assert.deepEqual(checkin(null, 0, '2026-12-01'), { reward: 20, streak: 1 });
+  assert.equal(checkin('2026-12-01', 1, '2026-12-01'), null);
+  assert.deepEqual(checkin('2026-12-06', 6, '2026-12-07'), { reward: 120, streak: 7 });
+  assert.deepEqual(checkin('2026-12-04', 6, '2026-12-07'), { reward: 20, streak: 1 });
+});
+
+test('previous leaderboard week', () => {
+  assert.equal(previousWeekId(new Date('2026-12-14T06:00:00Z')), '2026-12-07');
 });

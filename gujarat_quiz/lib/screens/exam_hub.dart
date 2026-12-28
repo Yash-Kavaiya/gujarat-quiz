@@ -145,7 +145,7 @@ class _ExamHubScreenState extends State<ExamHubScreen> {
               final key = paper.key;
               final free = paper.free;
               final owned = free || app.unlockedPapers.contains(key);
-              final ready = paperQuestions(key).length;
+              final ready = paperCount(key);
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Tap(

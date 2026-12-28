@@ -20,8 +20,7 @@ class MockTestScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.t;
     final app = context.watch<AppState>();
-    final (paper, _) = buildMockPaper();
-    final n = paper.length;
+    final n = mockPaperSize;
     final mins = (n * 72 / 60).round();
     return Scaffold(
       backgroundColor: t.paper,

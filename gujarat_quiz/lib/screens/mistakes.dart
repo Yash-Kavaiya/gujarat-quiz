@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../data/content.dart';
 import '../data/questions.dart';
+import '../services/backend.dart';
 import '../state/app_state.dart';
 import '../theme/tokens.dart';
 import '../widgets/common.dart';
@@ -20,13 +21,29 @@ class _MistakesScreenState extends State<MistakesScreen> {
 
   static const ratings = [('Again', '1 min', Duration(minutes: 1)), ('Good', '3 days', Duration(days: 3)), ('Easy', '9 days', Duration(days: 9))];
 
+  bool loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadNext();
+  }
+
+  /// Fetches the next cards' questions if they aren't on this phone.
+  Future<void> _loadNext() async {
+    await Backend.I.ensureQuestions(context.read<AppState>().dueMistakes.take(30).map((m) => m.qid));
+    if (mounted) setState(() => loading = false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.t;
+    context.watch<Backend>(); // questions may arrive later
     final app = context.watch<AppState>();
     final due = app.dueMistakes;
-    final card = due.isEmpty ? null : due.first;
-    final q = card == null ? null : qById(card.qid);
+    final card = due.where((m) => qByIdOrNull(m.qid) != null).firstOrNull;
+    final q = card == null ? null : qByIdOrNull(card.qid);
+    final notLoaded = q == null && due.isNotEmpty;
     final total = due.length + doneThisSession;
     final saved = capsules.where((c) => app.bookmarkedCapsules.contains(c.id)).toList();
 
@@ -49,12 +66,14 @@ class _MistakesScreenState extends State<MistakesScreen> {
           padding: const EdgeInsets.all(22),
           decoration: cardDeco(t, r: 22),
           child: Column(children: [
-            Text(app.mistakes.isEmpty ? '✦' : '✓', style: F.serif(40, c: t.primary)),
+            Text(notLoaded ? '↻' : app.mistakes.isEmpty ? '✦' : '✓', style: F.serif(40, c: t.primary)),
             const SizedBox(height: 8),
-            Text(app.mistakes.isEmpty ? 'No mistakes yet' : 'All caught up!', style: F.serif(22, w: FontWeight.w600, c: t.ink)),
+            Text(notLoaded ? (loading ? 'Loading your cards…' : 'You\'re offline') : app.mistakes.isEmpty ? 'No mistakes yet' : 'All caught up!', style: F.serif(22, w: FontWeight.w600, c: t.ink)),
             const SizedBox(height: 6),
             Text(
-              app.mistakes.isEmpty
+              notLoaded
+                  ? 'Your due cards will appear once they\'ve downloaded.'
+                  : app.mistakes.isEmpty
                   ? 'Questions you get wrong in quizzes, mocks and duels land here automatically.'
                   : '${app.mistakes.length} cards in your deck. The next one is due ${_nextDue(app)}.',
               textAlign: TextAlign.center, style: F.sans(13, c: t.muted, h: 1.5),
@@ -114,6 +133,7 @@ class _MistakesScreenState extends State<MistakesScreen> {
                         ? null
                         : () {
                             app.rateMistake(card.qid, r.$3);
+                            _loadNext();
                             setState(() {
                               flip = false;
                               doneThisSession++;
@@ -139,6 +159,23 @@ class _MistakesScreenState extends State<MistakesScreen> {
           ),
         ),
       ],
+      const SectionTitle('Saved questions', pad: EdgeInsets.fromLTRB(20, 22, 20, 10)),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: app.savedQuestions.isEmpty
+            ? Text('Tap ☆ Save under any answered question to keep it here.', style: F.sans(13, c: t.muted))
+            : Tap(
+                onTap: () => startSaved(context),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  decoration: cardDeco(t, r: 14),
+                  child: Row(children: [
+                    Expanded(child: Text('Revise saved questions · free', style: F.sans(14, w: FontWeight.w600, c: t.ink))),
+                    Text('${app.savedQuestions.length} Qs ›', style: F.mono(12, w: FontWeight.w500, c: t.muted)),
+                  ]),
+                ),
+              ),
+      ),
       const SectionTitle('Bookmarked', pad: EdgeInsets.fromLTRB(20, 22, 20, 10)),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
